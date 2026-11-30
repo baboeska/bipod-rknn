@@ -1,0 +1,435 @@
+# Bipod RKNN Live
+
+Reliable multi-camera AI event recording for Rockchip NPU devices.
+
+Bipod RKNN Live continuously monitors cameras using RKNN YOLO object detection and ByteTrack object tracking. When activity is detected, Bipod automatically records video events, maintains a searchable archive, captures object tracking data, and manages storage over long unattended deployments.
+
+Designed primarily for RK3588-class devices running RKNN YOLO models.
+
+---
+
+# Features
+
+## AI Object Detection
+
+- RKNN hardware acceleration
+- Rockchip NPU support
+- YOLO11 RKNN models
+- Rockchip Model Zoo compatibility
+- Configurable confidence thresholds
+- Object class filtering
+
+## Multi-Camera Operation
+
+- Multiple simultaneous cameras
+- RTSP streams
+- RTSPS streams
+- USB webcams
+- OpenCV-compatible sources
+- HTTP MJPEG streams
+
+## Object Tracking
+
+- ByteTrack integration
+- Persistent track IDs
+- Track duration logging
+- Object re-identification between frames
+- CSV track export
+
+## Event Recording
+
+- Automatic event generation
+- Pre-event recording buffer
+- Post-event recording
+- Maximum recording limits
+- Multiple simultaneous events
+
+## Reliability
+
+- Camera supervision
+- Automatic reconnection
+- Hung camera recovery
+- Worker process isolation
+- Inference process monitoring
+- Automatic restart handling
+- Health monitoring
+
+## Storage Management
+
+- SQLite event index
+- Automatic cleanup
+- Retention rules
+- Disk reserve protection
+- Archive reconciliation
+- Recovery of interrupted recordings
+
+---
+
+# Architecture
+
+```text
+     Cameras
+        │
+        ▼
+
+  Camera Workers
+        │
+        ▼
+
+  RKNN Inference
+        │
+        ▼
+
+    ByteTrack
+        │
+        ▼
+
+  Event Detection
+        │
+        ▼
+
+ Video Recording
+        │
+        ▼
+
+ SQLite Archive
+```
+
+---
+
+# Requirements
+
+## Recommended Hardware
+
+### RK3588
+
+Examples:
+
+- Orange Pi 5
+- Orange Pi 5 Plus
+- Rock 5B
+- NanoPi R6S
+- Radxa CM5
+
+### Minimum RAM
+
+Recommended:
+
+```text
+8GB+
+```
+
+### Operating System
+
+- Armbian
+- Debian
+- Ubuntu
+- Other Linux distributions supporting RKNN Toolkit Lite
+
+---
+
+# Python Requirements
+
+```bash
+pip install opencv-python
+pip install numpy
+pip install tqdm
+pip install supervision
+pip install av
+pip install pyyaml
+pip install rknn-toolkit-lite2
+```
+
+---
+
+# Files
+
+```text
+bipod-rknn-live.py
+bipod-rknn-live-config.yaml
+yolo11s.rknn
+```
+
+---
+
+# Basic Usage
+
+Start Bipod:
+
+```bash
+python bipod-rknn-live.py \
+    -c bipod-rknn-live-config.yaml
+```
+
+Validate configuration:
+
+```bash
+python bipod-rknn-live.py \
+    -c bipod-rknn-live-config.yaml \
+    --check-config
+```
+
+Run self-tests:
+
+```bash
+python bipod-rknn-live.py \
+    --self-test
+```
+
+---
+
+# Example Configuration
+
+```yaml
+cameras:
+
+  driveway:
+    source: rtsp://192.168.1.10:554/stream1
+
+  workshop:
+    source: rtsp://192.168.1.20:554/stream1
+
+detection:
+  model: ./yolo11s.rknn
+  confidence: 0.40
+
+recording:
+  output_dir: ./Bipod_Events
+
+storage:
+  enabled: true
+  max_size_gb: 100
+  minimum_free_disk_gb: 10
+```
+
+---
+
+# Output Structure
+
+```text
+Bipod_Events/
+
+├── bipod-index.sqlite3
+├── tracks.csv
+├── bipod.log
+├── camera1_*.mp4
+├── camera2_*.mp4
+└── recovered_*.mp4
+```
+
+---
+
+# Event Archive
+
+All completed recordings are indexed automatically.
+
+Database:
+
+```text
+bipod-index.sqlite3
+```
+
+Stored information includes:
+
+- Event ID
+- Camera
+- Recording start time
+- Recording end time
+- Duration
+- File size
+- Detected objects
+- Protection status
+
+---
+
+# Track Export
+
+When enabled, Bipod creates:
+
+```text
+tracks.csv
+```
+
+Example fields:
+
+```text
+camera
+session
+track_id
+object_class
+first_seen_utc
+last_seen_utc
+duration_seconds
+detections
+```
+
+This makes it possible to:
+
+- Search vehicle activity
+- Search people detections
+- Measure duration of object presence
+- Generate external reports
+
+---
+
+# Recording Logic
+
+## Pre-Event Buffer
+
+Bipod continuously buffers recent frames.
+
+When an event begins:
+
+```text
+|----prebuffer----|EVENT START|
+```
+
+The event video includes footage prior to detection.
+
+## Post-Event Recording
+
+Recording continues after the last detection:
+
+```text
+DETECTION
+     |
+     V
+
+|-----event-----|-----grace period-----|
+```
+
+This reduces clipped recordings.
+
+---
+
+# Storage Protection
+
+Bipod can automatically delete the oldest unprotected recordings when storage limits are reached.
+
+Protected recordings are never removed automatically.
+
+Protection can be enabled by creating:
+
+```text
+filename.mp4.protect
+```
+
+alongside the recording.
+
+---
+
+# Automatic Recovery
+
+Bipod automatically handles:
+
+- Camera disconnects
+- RTSP outages
+- Temporary network failures
+- Hung camera processes
+- Hung inference processes
+- Systemd restarts
+- Interrupted recordings
+
+Recoverable recordings are preserved as:
+
+```text
+recovered_*.mp4
+```
+
+during startup reconciliation.
+
+---
+
+# Health Monitoring
+
+Periodic snapshots include:
+
+- Camera status
+- Process status
+- Recording status
+- Memory usage
+- Disk usage
+- Inference status
+- Queue health
+
+Logged to:
+
+```text
+bipod.log
+```
+
+---
+
+# Recommended Models
+
+```text
+yolo11n.rknn
+yolo11s.rknn
+yolo11m.rknn
+```
+
+For most systems:
+
+```text
+yolo11s.rknn
+```
+
+offers the best balance between speed and accuracy.
+
+---
+
+# Example Applications
+
+## Farm Monitoring
+
+- Livestock tracking
+- Gateway monitoring
+- Vehicle movement recording
+
+## Wildlife Monitoring
+
+- Animal detections
+- Trail cameras
+- Feeding stations
+
+## Workshops
+
+- Vehicle movements
+- Entry monitoring
+- Equipment activity
+
+## Home Security
+
+- Driveways
+- Entrances
+- Garages
+- Perimeter monitoring
+
+## Remote Sites
+
+- Solar installations
+- Water systems
+- Storage facilities
+
+---
+
+# Project Goals
+
+Bipod RKNN Live aims to provide:
+
+- Reliable unattended operation
+- RKNN NPU acceleration
+- Low-power edge AI
+- Practical object tracking
+- Searchable event archives
+- Long-term field deployment
+
+without requiring internet connectivity or cloud services.
+
+---
+
+# Disclaimer
+
+Users are responsible for complying with all local laws, privacy regulations, surveillance legislation and consent requirements applicable in their jurisdiction.
+
+This software is provided as-is without warranty.
