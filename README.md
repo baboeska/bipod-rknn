@@ -169,6 +169,7 @@ Bipod RKNN Live
 
 - RK3588
 - RK3588S
+- Any Rockchip with an onboard NPU accessible in Rockchip Linux Kernel
 
 Examples:
 
