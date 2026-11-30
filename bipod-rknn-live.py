@@ -793,7 +793,7 @@ def inference_process(
         if rknn_lite.init_runtime() != 0:
             raise RuntimeError("Failed to initialize RKNN NPU runtime")
 
-            put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
+    	put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
         trackers: dict[str, Any] = {}
         generations: dict[str, int] = {}
         last_heartbeat = time.monotonic()
