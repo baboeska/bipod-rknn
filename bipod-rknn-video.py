@@ -591,19 +591,17 @@ def process_video(
 
         frames_to_skip = max(1, round(native_fps * args.sample_sec))
         sampled_fps = max(1, round(native_fps / frames_to_skip))
+        #tracker = sv.ByteTrack(
+        #    frame_rate=sampled_fps,
+        #    lost_track_buffer=300,
+        #)
         tracker = sv.ByteTrack(
             frame_rate=sampled_fps,
-            lost_track_buffer=300,
-        )
-        """
-        tracker = sv.ByteTrack(
-            frame_rate=sampled_fps,
+            lost_track_buffer=int(sampled_fps * 10),   # ~10 s of buffer at any fps
             track_activation_threshold=0.25,
-            lost_track_buffer=300,
-            minimum_matching_threshold=0.1,
-            minimum_consecutive_frames=1,
+            minimum_matching_threshold=0.7,            # default 0.8 is strict
+            minimum_consecutive_frames=2,              # reject 1-frame ghosts
         )
-        """
         frame_idx = 0
 
         try:
@@ -619,7 +617,7 @@ def process_video(
                     else frame_idx / native_fps
                 )
 
-                detections, proc_img = predict_frame(img, args, rknn_lite,)
+                detections, proc_img = predict_frame(img, args, rknn_lite)
                 detections = tracker.update_with_detections(detections)
 
                 if detections.tracker_id is not None:
@@ -634,24 +632,21 @@ def process_video(
                         class_name = str(class_names.get(cls_idx, cls_idx))
                         conf_float = float(conf)
 
-                        is_new_peak = False
-
                         if track_id not in active_tracks:
                             active_tracks[track_id] = {
-                                "class_name": class_name,
+                                "class_name": class_name,   # class at first detection
                                 "start_time": timestamp_sec,
                                 "last_seen": timestamp_sec,
-                                "peak_conf": conf_float,
+                                "peak_conf": -1.0,          # sentinel: no peak captured yet
+                                "peak_crop_bytes": b"",     # encoded JPEG of peak crop
                                 "snapshot_file": "",
                             }
-                            is_new_peak = True
-                        else:
-                            active_tracks[track_id]["last_seen"] = timestamp_sec
-                            if conf_float > active_tracks[track_id]["peak_conf"]:
-                                active_tracks[track_id]["peak_conf"] = conf_float
-                                is_new_peak = True
 
-                        if is_new_peak:
+                        active_tracks[track_id]["last_seen"] = timestamp_sec
+
+                        # Only consider a detection for "peak" if it beats the
+                        # current best AND we can actually extract a crop.
+                        if conf_float > active_tracks[track_id]["peak_conf"]:
                             x1, y1, x2, y2 = map(int, xyxy)
                             pad_x = int((x2 - x1) * 0.1)
                             pad_y = int((y2 - y1) * 0.1)
@@ -663,18 +658,29 @@ def process_video(
 
                             crop = proc_img[cy1:cy2, cx1:cx2]
                             if crop.size > 0:
-                                snap_name = (
-                                    f"{Path(video_basename).stem}"
-                                    f"_track{track_id}_{class_name}.jpg"
-                                )
-                                snap_path = os.path.join(snapshot_dir, snap_name)
-                                cv2.imwrite(snap_path, crop)
-                                active_tracks[track_id]["snapshot_file"] = snap_name
+                                ok, buf = cv2.imencode(".jpg", crop)
+                                if ok:
+                                    active_tracks[track_id]["peak_conf"] = conf_float
+                                    active_tracks[track_id]["peak_crop_bytes"] = buf.tobytes()
 
                 frame_idx += 1
 
         except Exception as e:
             raise RuntimeError(f"Error decoding frames in {video_basename}: {e}")
+
+    # ---- Write one peak snapshot per track (after the whole video is done) ----
+    for track_id, data in active_tracks.items():
+        if data["peak_crop_bytes"]:
+            snap_name = (
+                f"{Path(video_basename).stem}"
+                f"_track{track_id}_{data['class_name']}.jpg"
+            )
+            snap_path = os.path.join(snapshot_dir, snap_name)
+            with open(snap_path, "wb") as f:
+                f.write(data["peak_crop_bytes"])
+            data["snapshot_file"] = snap_name
+        else:
+            data["snapshot_file"] = ""
 
     class_counts = Counter()
     for data in active_tracks.values():
@@ -693,7 +699,7 @@ def process_video(
             "start_time_sec": start_sec,
             "end_time_sec": end_sec,
             "duration_sec": round(max(0.0, end_sec - start_sec), 3),
-            "peak_confidence": round(float(data["peak_conf"]), 4),
+            "peak_confidence": round(max(0.0, float(data["peak_conf"])), 4),
             "track_id": track_id,
             "snapshot_file": data["snapshot_file"],
         })
@@ -703,6 +709,8 @@ def process_video(
         "primary_class": video_primary_class,
         "total_unique_objects": len(active_tracks),
         "class_counts": dict(class_counts),
+        "unique_track_ids": len(active_tracks),
+        "sampled_fps": sampled_fps,
     }
 
     return events, summary
@@ -813,9 +821,9 @@ def main():
                     "video_file": summary["video_file"],
                     "primary_class": summary["primary_class"],
                     "total_unique_objects": summary["total_unique_objects"],
-                    "class_counts": json.dumps(
-                        summary["class_counts"], sort_keys=True
-                    ),
+                    "unique_track_ids": summary["unique_track_ids"],
+                    "sampled_fps": summary["sampled_fps"],
+                    "class_counts": json.dumps(summary["class_counts"], sort_keys=True),
                 })
                 cumulative_counts.update(summary["class_counts"])
                 summary_file.flush()
