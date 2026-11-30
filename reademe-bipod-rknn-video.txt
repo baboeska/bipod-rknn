@@ -1,0 +1,309 @@
+# Bipod RKNN Video
+
+Fast offline video event extraction for Rockchip NPUs using RKNN YOLO models.
+
+Bipod RKNN Video scans video collections, detects and tracks objects, extracts the highest-confidence snapshots for each tracked object, and generates CSV summaries for later searching and analysis.
+
+Designed primarily for RK3588-based devices such as Orange Pi 5, NanoPi R6S, Rock 5B, Radxa CM5 and similar Rockchip systems running RKNN.
+
+## Features
+
+- RKNN hardware acceleration using Rockchip NPU
+- Supports RKNN YOLO models including Rockchip Model Zoo exports
+- Processes entire video collections recursively
+- Tracks objects across frames using ByteTrack
+- Generates object snapshots automatically
+- Creates per-object event records
+- Creates per-video summary reports
+- Handles large video files using configurable frame sampling
+- Optional tile-based detection for high-resolution footage
+- Prioritizes important detections such as people, vehicles and animals
+
+## Supported Classes
+
+The primary classification for each video is determined using the following priority order:
+
+1. person
+2. car
+3. bus
+4. truck
+5. motorcycle
+6. bicycle
+7. train
+8. boat
+9. cow
+10. sheep
+11. horse
+12. bird
+13. dog
+14. cat
+
+If none of the priority classes are detected, the first remaining detected class is used.
+
+## Installation
+
+Install Python packages:
+
+```bash
+pip install opencv-python tqdm supervision av numpy
+pip install rknn-toolkit-lite2
+```
+
+## Model Preparation
+
+Place your RKNN model in the application directory.
+
+Example:
+
+```text
+yolo11s.rknn
+```
+
+Default model location:
+
+```text
+./yolo11s.rknn
+```
+
+You may also specify another model using the `--model` argument.
+
+## Basic Usage
+
+Process all videos inside a folder:
+
+```bash
+python bipod-rknn-video.py \
+    -i ~/Videos \
+    -o ~/Video_Events
+```
+
+Specify a different RKNN model:
+
+```bash
+python bipod-rknn-video.py \
+    -i ~/Videos \
+    -o ~/Video_Events \
+    -m ./custom-model.rknn
+```
+
+Sample one frame every two seconds:
+
+```bash
+python bipod-rknn-video.py \
+    -i ~/Videos \
+    -o ~/Video_Events \
+    --sample-sec 2.0
+```
+
+## Output Structure
+
+```text
+Video_Events/
+├── events.csv
+├── video_summary.csv
+├── failures.csv
+└── snapshots/
+```
+
+### events.csv
+
+Contains one row per tracked object.
+
+Columns:
+
+```text
+video_file
+video_primary_class
+class_name
+start_time_sec
+end_time_sec
+duration_sec
+peak_confidence
+track_id
+snapshot_file
+```
+
+### video_summary.csv
+
+Contains one row per video.
+
+Columns:
+
+```text
+video_file
+primary_class
+total_unique_objects
+class_counts
+```
+
+### failures.csv
+
+Records videos that could not be processed successfully.
+
+Columns:
+
+```text
+timestamp
+video_file
+reason
+```
+
+### snapshots
+
+Contains the highest-confidence crop saved for each tracked object.
+
+Example:
+
+```text
+holiday_trip_track4_person.jpg
+```
+
+## Tiling Modes
+
+### Resize Mode
+
+Fastest option.
+
+```bash
+--mode resize
+```
+
+Processes the frame as a single image.
+
+### Tile Mode
+
+Highest accuracy.
+
+```bash
+--mode tile
+```
+
+Splits the frame into overlapping tiles before inference.
+
+### Auto Mode
+
+Recommended.
+
+```bash
+--mode auto
+```
+
+Uses tiling automatically when the frame exceeds the configured threshold.
+
+## Useful Parameters
+
+Sample interval:
+
+```bash
+--sample-sec 2.0
+```
+
+Detection confidence:
+
+```bash
+--conf 0.40
+```
+
+Tile size:
+
+```bash
+--tile-size 640
+```
+
+Tile overlap:
+
+```bash
+--tile-overlap 100
+```
+
+Auto-tiling threshold:
+
+```bash
+--tile-threshold 1000
+```
+
+Maximum frame edge:
+
+```bash
+--max-edge 1920
+```
+
+Input size:
+
+```bash
+--imgsz 640
+```
+
+NMS IoU threshold:
+
+```bash
+--iou 0.45
+```
+
+Tile merge NMS:
+
+```bash
+--tile-nms-threshold 0.50
+```
+
+## Recommended Settings
+
+General video collections:
+
+```bash
+--sample-sec 2.0
+--mode auto
+```
+
+Wildlife footage:
+
+```bash
+--sample-sec 1.0
+--mode tile
+```
+
+Large 4K video archives:
+
+```bash
+--sample-sec 2.0
+--mode auto
+--max-edge 1920
+```
+
+## Typical Workflow
+
+1. Place RKNN model beside the script.
+2. Point Bipod at a video directory.
+3. Allow the scan to complete.
+4. Review generated snapshots.
+5. Open `video_summary.csv` to quickly identify interesting videos.
+6. Open `events.csv` for detailed object-level information.
+
+## Notes
+
+- Designed for offline batch processing.
+- Works best on RK3588-class hardware.
+- RKNN model output formats supported include Rockchip Model Zoo YOLO exports and common YOLO RKNN variants.
+- Higher sampling rates improve object coverage but increase processing time.
+
+## Thank you to
+
+Deepseek
+
+ChatGPT
+
+Gemini
+
+Gemma
+
+Google Search AI
+
+Copilot
+
+All the awesome coders who help make open source wonderful.
+
+You, now go do something good with your life :)
+
+## Disclaimer
+
+This project is intended for lawful video analysis, cataloguing and research purposes. Users are responsible for complying with all applicable laws and privacy requirements in their jurisdiction.
