@@ -6,6 +6,8 @@ Bipod RKNN is a collection of lightweight tools designed around RK3588-class har
 
 Whether you're sorting photo archives, scanning video collections, or monitoring live camera feeds, Bipod RKNN provides a common workflow built around YOLO object detection and tracking.
 
+Built on Linux with NPU kernel support and the Rockchip Toolkit 2.5.0 properly installed.
+
 ---
 
 ## Applications
