@@ -146,7 +146,7 @@ Videos
    ↓
 Bipod RKNN Video
 
-RTSP / USB Cameras
+RTSP / USB Cameras /MJPEG Cameras
    ↓
 Bipod RKNN Live
 
