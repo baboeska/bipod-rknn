@@ -795,7 +795,8 @@ def main():
     summary_exists = os.path.exists(csv_sum)
     summary_file = open(csv_sum, "a", newline="", encoding="utf-8")
     summary_writer = csv.DictWriter(summary_file, fieldnames=[
-        "video_file", "primary_class", "total_unique_objects", "class_counts",
+        "video_file", "primary_class", "total_unique_objects",
+        "unique_track_ids", "sampled_fps", "class_counts",
     ])
     if not summary_exists:
         summary_writer.writeheader()
