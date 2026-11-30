@@ -1,123 +1,281 @@
-# BIPOD-RKNN
-# Batch image processor for Rockchip RK3568 (0.8 TOPS NPU)
+# Bipod RKNN
 
-Runs YOLO11 and YOLOv5 on the RK3568 NPU. Requires rknn-toolkit-lite2 2.5.0 and librknnrt.so 2.5.0 on the board for YOLOv11.
+Fast AI-powered image sorting, video analysis and live event recording for Rockchip NPU devices.
 
-Part of AI BIPOD (https://github.com/baboeska/bipod)
+Bipod RKNN is a collection of lightweight tools designed around RK3588-class hardware and RKNN neural networks. The goal is simple: process large amounts of visual media efficiently using the onboard Rockchip NPU.
 
-# PERFORMANCE
+Whether you're sorting photo archives, scanning video collections, or monitoring live camera feeds, Bipod RKNN provides a common workflow built around YOLO object detection and tracking.
 
-RK3568 NPU (0.8 TOPS) with YOLO11s INT8:
+---
 
-Resize mode: ~6.5 img/s
+## Applications
 
-Tile mode: ~1.5 img/s
+### 🖼️ Bipod RKNN Image
 
-# HONEST ASSESSMENT
+Batch image sorting using RKNN object detection.
 
-Best as a project rather than a daily driver. The Debian 13 image ships without GL/GLES/V4L2 acceleration, so the desktop is sluggish. If you own an RK3568 with HDMI, Armbian with an open kernel with no NPU support is more usable overall. Run the sorter headless over SSH, or try a Debian 11/12 image for limited GPU support.
+**File:**
 
-Intended use: a second layer on MotionEye or other security camera/PVR software, auto-sorting detections into folders.
+```text
+bipod-rknn-images.py
+```
 
-You don't necessarily need a second VENV; this works with Python 3.9, but a VENV is a good idea.
+**Features**
 
-# REQUIREMENTS
+- Recursive image scanning
+- RKNN NPU acceleration
+- Automatic object classification
+- Folder-based organization
+- Tile support for large images
+- Handles large photo collections efficiently
 
-Python 3.9 to 3.12
+**Output Example**
 
-rknn-toolkit-lite2 2.5.0 (Rockchip vendor tool, not bundled, install from Rockchip)
+```text
+Pictures_Sorted/
+├── person/
+├── car/
+├── dog/
+├── cat/
+└── empty_or_unknown/
+```
 
-librknnrt.so 2.5.0 (runtime, must be on the board, or 2.3.0 if using YOLOv5)
+Suitable for:
 
-opencv-python, numpy, tqdm
+- Photo collections
+- Camera trap images
+- Drone imagery
+- Archive organization
 
-setuptools < 81 (newer versions break the toolkit's build)
+---
 
-RKNPU visible in kernel (Rockchip proprietary kernel)
+### 🎥 Bipod RKNN Video
 
-## SETUP
+Offline video event extraction and object tracking.
 
-# Prerequisites
+**File:**
 
-The librknnrt.so Runtime Library (Manual Install)
+```text
+bipod-rknn-video.py
+```
 
-You must download the librknnrt.so file from the airockchip/rknn-toolkit2 GitHub repository (look inside rknpu2/runtime/RK356X/Linux/librknn_api/aarch64/) and copy it to your board:
+**Features**
 
-sudo cp librknnrt.so /usr/lib/
-sudo ldconfig
+- RKNN YOLO inference
+- Object tracking using ByteTrack
+- Snapshot generation
+- Event extraction
+- CSV reporting
+- Recursive video scanning
+- Large-scale archive analysis
 
-Many pre-built Rockchip Debian images include this by default, but if you are using a custom or minimal image, you must do this manually.
+**Output Example**
 
-The NPU Kernel Driver
+```text
+Video_Events/
+├── events.csv
+├── video_summary.csv
+├── failures.csv
+└── snapshots/
+```
 
-The librknnrt.so is just the userspace runtime. The board's Linux kernel must also have the Rockchip NPU driver enabled and loaded. You can usually check this with:
+Suitable for:
 
-dmesg | grep rknpu
+- Wildlife footage
+- Security recordings
+- Vehicle detection
+- Historical video archives
 
-If you see NPU initialization messages, the driver is working.
+---
 
-Version Matching (Crucial)
+### 📹 Bipod RKNN Live
 
-Your Python wheel (rknn_toolkit_lite2) and the C runtime (librknnrt.so) must be the same major version. Since you are using the 2.5.0 wheel, you need the 2.5.0 librknnrt.so. A mismatch here is a very common cause of mysterious initialization failures.
+Real-time multi-camera event recorder.
 
-How to verify it's working:
+**Files**
 
-Before running the full BIPOD script, run this quick test on your board:
+```text
+bipod-rknn-live.py
+bipod-rknn-live-config.yaml
+```
 
-ldconfig -p | grep rknnrt
+**Features**
 
-strings /usr/lib/librknnrt.so | grep librknnrt
+- Multi-camera support
+- RTSP streams
+- USB cameras
+- MJPEG streams
+- RKNN NPU acceleration
+- ByteTrack object tracking
+- Event recording
+- Pre-event buffering
+- SQLite event archive
+- Automatic storage management
+- Camera health monitoring
+- Process supervision and auto-recovery
 
-The second command should output something like "librknnrt version: 2.5.0 (...)".
+**Output Example**
 
-System packages
+```text
+Bipod_Events/
+├── *.mp4
+├── bipod-index.sqlite3
+├── tracks.csv
+└── bipod.log
+```
 
-sudo apt update && sudo apt install -y build-essential cmake libopencv-dev git
-sudo usermod -aG video,render,disk $USER
+Suitable for:
 
-(Then log out and back in for the group change to take effect.)
+- Farms
+- Workshops
+- Warehouses
+- Wildlife monitoring
+- Remote sites
+- Home security
 
-Python environment
+---
 
-sudo apt install -y python3.12 python3.12-venv
-python3.12 -m venv ~/npu_env
-source ~/npu_env/bin/activate
-pip install opencv-python numpy tqdm "setuptools<81"
+## Architecture
 
-Install rknn-toolkit-lite2
+```text
+Images
+   ↓
+Bipod RKNN Image
 
-git clone https://github.com/rockchip-linux/rknn-toolkit2
+Videos
+   ↓
+Bipod RKNN Video
 
-Then look in rknn-toolkit2/rknn_toolkit_lite2/packages for Python wheels. The wheel is architecture-specific (aarch64) and must be installed on the board, not copied from another machine.
+RTSP / USB Cameras
+   ↓
+Bipod RKNN Live
 
-Ensure the cp*-cp* in the wheel name matches your python3 --version output.
+          ↓
 
-pip install /path/to/rknn_toolkit_lite2-2.5.0-cp312-cp312-manylinux_2_17_aarch64.manylinux2014_aarch64.whl
+ Rockchip RKNN Runtime
+          ↓
 
-Run
+      YOLO Models
+          ↓
 
-python3 bipod-rknn.py -i ~/Pictures -o ~/Pictures_Sorted
+   Rockchip NPU
+```
 
-Available modes:
+---
 
---mode auto (default): downscale if >1920px, then tile if >1000px
+## Requirements
 
---mode tile: unconditional tiling
+### Recommended Hardware
 
---mode resize: downscale to 640px max, single pass
+- RK3588
+- RK3588S
 
-# LICENSING
+Examples:
 
-This project uses a split-license model:
+- Orange Pi 5
+- Orange Pi 5 Plus
+- Rock 5B
+- NanoPi R6S
+- Radxa CM5
 
-Code (Python scripts, etc.) is AGPL-3.0 (see LICENSE)
+### Operating System
 
-RKNN model files are RKNN SDK License (see LICENSE-RKNN)
+- Armbian
+- Debian
+- Ubuntu
+- Other Linux distributions supporting RKNN Toolkit Lite
 
-The RKNN SDK itself is not bundled here; users must obtain it from Rockchip separately.
+### Python Requirements
 
-It is not perfect and has no warranty, nor is this version intended to be bulletproof. Do good things and share and share alike.
+```bash
+pip install opencv-python
+pip install numpy
+pip install tqdm
+pip install supervision
+pip install av
+pip install pyyaml
+pip install rknn-toolkit-lite2
+```
 
-If you alter this code for other hardware, please share what you make on GitHub or somewhere where people who want it are likely to find it.
+---
 
-DeepSeek R1 free tier and Google Search AI helped me make this, very amazing work.
+## Supported Models
+
+Examples:
+
+```text
+yolo11n.rknn
+yolo11s.rknn
+yolo11m.rknn
+```
+
+Rockchip Model Zoo exports are recommended.
+
+Other RKNN YOLO exports may work if their output format is compatible with the included decoders.
+
+---
+
+## Quick Start
+
+### Sort Images
+
+```bash
+python bipod-rknn-images.py \
+    -i ~/Pictures \
+    -o ~/Pictures_Sorted
+```
+
+### Scan Videos
+
+```bash
+python bipod-rknn-video.py \
+    -i ~/Videos \
+    -o ~/Video_Events
+```
+
+### Start Live Recording
+
+```bash
+python bipod-rknn-live.py \
+    -c bipod-rknn-live-config.yaml
+```
+
+---
+
+## Project Status
+
+Current focus areas:
+
+- Reliability and unattended operation
+
+The project is actively evolving and intended to provide practical AI-powered media analysis on affordable Rockchip hardware.
+
+---
+
+## Credits
+
+Bipod RKNN was developed as a practical edge-AI toolkit for Rockchip devices.
+
+Special thanks to:
+
+- Rockchip
+- Ultralytics
+- Supervision
+- ByteTrack
+- OpenCV
+- FFmpeg/PyAV
+- The RKNN community
+- Deepseek
+- ChatGPT
+- Gemini
+- Gemma4
+- Google Search AI
+- Copilot
+
+---
+
+## Disclaimer
+
+This software is provided as-is without warranty.
+
+Users are responsible for complying with all local laws, regulations, privacy requirements and surveillance legislation applicable in their jurisdiction.
