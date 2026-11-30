@@ -43,7 +43,7 @@ MODEL_PATH = "./yolo11s.rknn"
 DEFAULT_SOURCE = "~/Videos"
 DEFAULT_OUTPUT = "~/Video_Events"
 DEFAULT_CONF = 0.40
-DEFAULT_SAMPLE_SEC = 1.0
+DEFAULT_SAMPLE_SEC = 0.2
 
 # Class priority: first matching class wins.
 PRIORITY = [
