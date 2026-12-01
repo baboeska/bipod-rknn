@@ -172,6 +172,7 @@ Bipod RKNN Live
 - RK3588
 - RK3588S
 - Any Rockchip with an onboard NPU accessible in Rockchip Linux Kernel
+- #Note: Included *.rknn nets built for RK3568B specifically, please follow Rockchip's guide for using 2.3.2 to make your own for your own hardware.
 
 Examples:
 
