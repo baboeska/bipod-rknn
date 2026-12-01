@@ -1,23 +1,14 @@
 #!/usr/bin/env python3
 """
-
-Video event extractor using RKNN YOLO11.
+Video event extractor using RKNN YOLO11 / YOLO26.
 
 Requires:
     pip install opencv-python tqdm supervision av numpy
     pip install rknn-toolkit-lite2
 
-
 Example:
-    python bipod-video-ov.py -i ~/Videos -o ~/Video_Events \
-        -m ./yolo26s_openvino_model/ --sample-sec 2.0
-
-Test:
-    python bipod-video-rknn.py \
-    -i ~/Videos \
-    -o ~/Video_Events \
-    -m ./yolo11s.rknn \
-    --sample-sec 2.0
+    python bipod-video-rknn.py -i ~/Videos -o ~/Video_Events \
+        -m ./yolo26s-rk3568.rknn --sample-sec 2.0
 
 BETA! May be glitchy!
 """
@@ -39,7 +30,7 @@ from rknnlite.api import RKNNLite
 import numpy as np
 
 # --- CONFIGURATION ---
-MODEL_PATH = "./yolo11s.rknn"
+MODEL_PATH = "./yolo26s-rk3568.rknn"
 DEFAULT_SOURCE = "~/Videos"
 DEFAULT_OUTPUT = "~/Video_Events"
 DEFAULT_CONF = 0.40
@@ -73,7 +64,7 @@ def is_within(path, parent):
 
 
 def parse_args():
-    parser = argparse.ArgumentParser(prog="bipod-video-ov")
+    parser = argparse.ArgumentParser(prog="bipod-video-rknn")
     parser.add_argument("--input", "-i", default=DEFAULT_SOURCE)
     parser.add_argument("--output", "-o", default=DEFAULT_OUTPUT)
     parser.add_argument("--model", "-m", default=MODEL_PATH)
@@ -102,105 +93,25 @@ def parse_args():
         "--max-edge", type=int, default=1920,
         help="Downscale frames larger than this before processing"
     )
-    parser.add_argument(
-        "--imgsz",
-        type=int,
-        default=640,
-    )
-    parser.add_argument(
-        "--iou",
-        type=float,
-        default=0.45,
-    )
-    parser.add_argument(
-    "--tile-nms-threshold",
-    type=float,
-    default=0.50,
-    )
-    
+    parser.add_argument("--imgsz", type=int, default=640)
+    parser.add_argument("--iou", type=float, default=0.45)
+    parser.add_argument("--tile-nms-threshold", type=float, default=0.50)
     return parser.parse_args()
 
+
 RKNN_CLASSES = [
-    "person",
-    "bicycle",
-    "car",
-    "motorcycle",
-    "airplane",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "traffic light",
-    "fire hydrant",
-    "stop sign",
-    "parking meter",
-    "bench",
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-    "backpack",
-    "umbrella",
-    "handbag",
-    "tie",
-    "suitcase",
-    "frisbee",
-    "skis",
-    "snowboard",
-    "sports ball",
-    "kite",
-    "baseball bat",
-    "baseball glove",
-    "skateboard",
-    "surfboard",
-    "tennis racket",
-    "bottle",
-    "wine glass",
-    "cup",
-    "fork",
-    "knife",
-    "spoon",
-    "bowl",
-    "banana",
-    "apple",
-    "sandwich",
-    "orange",
-    "broccoli",
-    "carrot",
-    "hot dog",
-    "pizza",
-    "donut",
-    "cake",
-    "chair",
-    "couch",
-    "potted plant",
-    "bed",
-    "dining table",
-    "toilet",
-    "tv",
-    "laptop",
-    "mouse",
-    "remote",
-    "keyboard",
-    "cell phone",
-    "microwave",
-    "oven",
-    "toaster",
-    "sink",
-    "refrigerator",
-    "book",
-    "clock",
-    "vase",
-    "scissors",
-    "teddy bear",
-    "hair drier",
-    "toothbrush",
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
+    "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+    "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra",
+    "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket", "bottle", "wine glass", "cup",
+    "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
+    "hair drier", "toothbrush",
 ]
 RKNN_NAMES = {i: name for i, name in enumerate(RKNN_CLASSES)}
 
@@ -219,6 +130,7 @@ def log_failure(log_path, video_path, reason):
             reason,
         ])
 
+
 def make_tiles(frame: np.ndarray, tile_size: int, overlap: int):
     h, w = frame.shape[:2]
     if tile_size <= 0 or (h <= tile_size and w <= tile_size):
@@ -233,106 +145,74 @@ def make_tiles(frame: np.ndarray, tile_size: int, overlap: int):
         xs.append(max(0, w - tile_size))
     for y in ys:
         for x in xs:
-            yield x, y, frame[y : min(h, y + tile_size), x : min(w, x + tile_size)]
+            yield x, y, frame[y: min(h, y + tile_size), x: min(w, x + tile_size)]
+
 
 def letterbox_with_info(
-    img: np.ndarray, new_shape: tuple[int, int] = (640, 640), color=(114, 114, 114)
-) -> tuple[np.ndarray, float, float, float]:
-  """Letterbox resize returning (padded_img, scale_ratio, pad_left, pad_top)."""
-  h, w = img.shape[:2]
-  r = min(new_shape[0] / h, new_shape[1] / w)
-  nh, nw = int(round(h * r)), int(round(w * r))
-  resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
-  top = (new_shape[0] - nh) // 2
-  bottom = new_shape[0] - nh - top
-  left = (new_shape[1] - nw) // 2
-  right = new_shape[1] - nw - left
-  padded = cv2.copyMakeBorder(
-      resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color
-  )
-  return padded, r, float(left), float(top)
-
-def _nms_per_class(
-    boxes: np.ndarray,
-    scores: np.ndarray,
-    class_ids: np.ndarray,
-    iou_thresh: float = 0.45,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-  """Applies class-aware OpenCV NMS to (N, 4) xyxy boxes."""
-  if len(boxes) == 0:
-    return (
-        np.empty((0, 4), dtype=np.float32),
-        np.empty((0,), dtype=np.float32),
-        np.empty((0,), dtype=int),
-    )
-  keep_all = []
-  for cid in np.unique(class_ids):
-    inds = np.where(class_ids == cid)[0]
-    b = boxes[inds]
-    rects = np.column_stack([b[:, 0], b[:, 1], b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]]).tolist()
-    selected = cv2.dnn.NMSBoxes(rects, scores[inds].tolist(), 0.001, iou_thresh)
-    if selected is not None and len(selected):
-      keep_all.extend(inds[np.asarray(selected).reshape(-1)].tolist())
-  if not keep_all:
-    return (
-        np.empty((0, 4), dtype=np.float32),
-        np.empty((0,), dtype=np.float32),
-        np.empty((0,), dtype=int),
-    )
-  keep_idx = np.asarray(keep_all, dtype=int)
-  return boxes[keep_idx], scores[keep_idx], class_ids[keep_idx]
-
-
-
-def predict_frame(
-    img,
-    args,
-    rknn_lite,
+    img: np.ndarray, new_shape: tuple = (640, 640), color=(114, 114, 114)
 ):
-    """
-    RKNN inference with:
-      - max-edge downscale
-      - resize/tile/auto modes
-      - tile stitching
-      - tile-level NMS
-    """
+    """Letterbox resize returning (padded_img, scale_ratio, pad_left, pad_top)."""
+    h, w = img.shape[:2]
+    r = min(new_shape[0] / h, new_shape[1] / w)
+    nh, nw = int(round(h * r)), int(round(w * r))
+    resized = cv2.resize(img, (nw, nh), interpolation=cv2.INTER_LINEAR)
+    top = (new_shape[0] - nh) // 2
+    bottom = new_shape[0] - nh - top
+    left = (new_shape[1] - nw) // 2
+    right = new_shape[1] - nw - left
+    padded = cv2.copyMakeBorder(
+        resized, top, bottom, left, right, cv2.BORDER_CONSTANT, value=color
+    )
+    return padded, r, float(left), float(top)
 
+
+def _nms_per_class(boxes, scores, class_ids, iou_thresh=0.45):
+    """Applies class-aware OpenCV NMS to (N, 4) xyxy boxes."""
+    if len(boxes) == 0:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=int),
+        )
+    keep_all = []
+    for cid in np.unique(class_ids):
+        inds = np.where(class_ids == cid)[0]
+        b = boxes[inds]
+        rects = np.column_stack(
+            [b[:, 0], b[:, 1], b[:, 2] - b[:, 0], b[:, 3] - b[:, 1]]
+        ).tolist()
+        selected = cv2.dnn.NMSBoxes(rects, scores[inds].tolist(), 0.001, iou_thresh)
+        if selected is not None and len(selected):
+            keep_all.extend(inds[np.asarray(selected).reshape(-1)].tolist())
+    if not keep_all:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=int),
+        )
+    keep_idx = np.asarray(keep_all, dtype=int)
+    return boxes[keep_idx], scores[keep_idx], class_ids[keep_idx]
+
+
+def predict_frame(img, args, rknn_lite):
+    """RKNN inference with max-edge downscale, resize/tile/auto modes, tile stitching + NMS."""
     long_edge = max(img.shape[:2])
 
-    #
-    # 1. Safety downscale
-    #
     if long_edge > args.max_edge:
         scale = args.max_edge / long_edge
-
         new_size = (
             max(1, int(img.shape[1] * scale)),
             max(1, int(img.shape[0] * scale)),
         )
+        img = cv2.resize(img, new_size, interpolation=cv2.INTER_AREA)
 
-        img = cv2.resize(
-            img,
-            new_size,
-            interpolation=cv2.INTER_AREA,
-        )
-
-    #
-    # 2. Decide whether to tile
-    #
     use_tiles = (
         args.mode == "tile"
-        or (
-            args.mode == "auto"
-            and max(img.shape[:2]) >= args.tile_threshold
-        )
+        or (args.mode == "auto" and max(img.shape[:2]) >= args.tile_threshold)
     )
 
     if use_tiles:
-        tile_iter = make_tiles(
-            img,
-            args.tile_size,
-            args.tile_overlap,
-        )
+        tile_iter = make_tiles(img, args.tile_size, args.tile_overlap)
     else:
         tile_iter = [(0, 0, img)]
 
@@ -340,32 +220,14 @@ def predict_frame(
     scores = []
     classes = []
 
-    #
-    # 3. RKNN inference
-    #
     for ox, oy, tile in tile_iter:
-
-        tile_rgb = cv2.cvtColor(
-            tile,
-            cv2.COLOR_BGR2RGB,
+        tile_rgb = cv2.cvtColor(tile, cv2.COLOR_BGR2RGB)
+        tile_lb, ratio, pad_left, pad_top = letterbox_with_info(
+            tile_rgb, (args.imgsz, args.imgsz)
         )
+        img_input = np.expand_dims(tile_lb, axis=0).astype(np.uint8)
 
-        tile_lb, ratio, pad_left, pad_top = (
-            letterbox_with_info(
-                tile_rgb,
-                (args.imgsz, args.imgsz),
-            )
-        )
-
-        img_input = np.expand_dims(
-            tile_lb,
-            axis=0,
-        ).astype(np.uint8)
-
-        outputs = rknn_lite.inference(
-            inputs=[img_input],
-            data_format="nhwc",
-        )
+        outputs = rknn_lite.inference(inputs=[img_input], data_format="nhwc")
 
         xyxy, confs, cls_ids = decode_rknn_outputs(
             outputs,
@@ -377,154 +239,107 @@ def predict_frame(
         if len(xyxy) == 0:
             continue
 
-        #
-        # Undo letterbox
-        #
-        xyxy[:, [0, 2]] = (
-            (xyxy[:, [0, 2]] - pad_left)
-            / ratio
-            + ox
-        )
-
-        xyxy[:, [1, 3]] = (
-            (xyxy[:, [1, 3]] - pad_top)
-            / ratio
-            + oy
-        )
+        xyxy[:, [0, 2]] = (xyxy[:, [0, 2]] - pad_left) / ratio + ox
+        xyxy[:, [1, 3]] = (xyxy[:, [1, 3]] - pad_top) / ratio + oy
 
         boxes.extend(xyxy.tolist())
         scores.extend(confs.tolist())
         classes.extend(cls_ids.tolist())
 
-    #
-    # 4. No detections
-    #
     if not boxes:
         return sv.Detections.empty(), img
 
-    #
-    # 5. Tile merge NMS
-    #
-    boxes = np.asarray(
-        boxes,
-        dtype=np.float32,
-    )
-
-    scores = np.asarray(
-        scores,
-        dtype=np.float32,
-    )
-
-    classes = np.asarray(
-        classes,
-        dtype=int,
-    )
+    boxes = np.asarray(boxes, dtype=np.float32)
+    scores = np.asarray(scores, dtype=np.float32)
+    classes = np.asarray(classes, dtype=int)
 
     boxes, scores, classes = _nms_per_class(
-        boxes,
-        scores,
-        classes,
-        args.tile_nms_threshold,
+        boxes, scores, classes, args.tile_nms_threshold
     )
 
-    #
-    # 6. Build Supervision detections
-    #
     detections = sv.Detections(
         xyxy=boxes,
         confidence=scores,
         class_id=classes,
     )
-
     return detections, img
 
-def _dfl_decode_boxes(box_tensor: np.ndarray, reg_max: int = 16) -> np.ndarray:
+
+def _dfl_decode_boxes(box_tensor, reg_max=16):
     n = box_tensor.shape[0]
-
     probs = box_tensor.reshape(n, 4, reg_max)
-
-    probs = np.exp(
-        probs - np.max(
-            probs,
-            axis=-1,
-            keepdims=True,
-        )
-    )
-
-    probs /= np.sum(
-        probs,
-        axis=-1,
-        keepdims=True,
-    )
-
-    bins = np.arange(
-        reg_max,
-        dtype=np.float32,
-    ).reshape(1, 1, reg_max)
-
-    return np.sum(
-        probs * bins,
-        axis=-1,
-    )
+    probs = np.exp(probs - np.max(probs, axis=-1, keepdims=True))
+    probs /= np.sum(probs, axis=-1, keepdims=True)
+    bins = np.arange(reg_max, dtype=np.float32).reshape(1, 1, reg_max)
+    return np.sum(probs * bins, axis=-1)
 
 
-def decode_rknn_outputs(
-    outputs: list[np.ndarray],
-    conf_thresh: float,
-    imgsz: int,
-    iou_thresh: float = 0.45,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-  """Decodes RKNN YOLO outputs into (xyxy, scores, class_ids) in letterboxed input space."""
-  if not outputs:
-    return (
-        np.empty((0, 4), dtype=np.float32),
-        np.empty((0,), dtype=np.float32),
-        np.empty((0,), dtype=int),
-    )
+def _decode_yolo26_split(outputs, conf_thresh, imgsz, iou_thresh, debug=False):
+    """Decodes YOLO26 split-head RKNN exports.
 
-  first = outputs[0]
+    Box channels are (left, top, right, bottom) distances in **stride units**
+    (matching YOLO11 RKNN Model Zoo convention), relative to the anchor cell
+    center. Multiply by stride to get pixel distances in letterboxed space.
 
-  # Case A: Rockchip RKNN Model Zoo 9-output format (3 scales x [box(64), cls(C), obj(1)])
-  if len(outputs) == 9 and first.ndim == 4 and first.shape[1] == 64:
+    Class logits -> sigmoid, then 8-neighbor peak filter before thresholding.
+    """
     all_boxes, all_scores, all_cids = [], [], []
-    for i in range(0, 9, 3):
-      box = np.squeeze(outputs[i], axis=0)  # (64, H, W)
-      cls = np.squeeze(outputs[i + 1], axis=0)  # (C, H, W)
-      obj = np.squeeze(outputs[i + 2], axis=0)  # (1, H, W) or (H, W)
-      if obj.ndim == 2:
-        obj = obj[None, :, :]
 
-      _, H, W = box.shape
-      stride = imgsz / float(H)
+    for i in range(3):
+        box = np.squeeze(outputs[i], axis=0)        # (4, H, W)
+        cls = np.squeeze(outputs[i + 3], axis=0)    # (C, H, W)
+        _, H, W = box.shape
+        stride = imgsz / float(H)
 
-      conf = obj * cls  # (C, H, W)
-      max_scores = np.max(conf, axis=0)  # (H, W)
-      cids = np.argmax(conf, axis=0)  # (H, W)
+        if cls.max() > 1.0 or cls.min() < 0.0:
+            cls = 1.0 / (1.0 + np.exp(-cls))
 
-      ys, xs = np.where(max_scores >= conf_thresh)
-      if len(ys) == 0:
-        continue
+        max_scores = np.max(cls, axis=0)
+        cids = np.argmax(cls, axis=0)
 
-      valid_box = box[:, ys, xs].T  # (N, 64)
-      ltrb = _dfl_decode_boxes(valid_box, reg_max=16)  # (N, 4)
+        # ---- 8-neighbor local-maximum filter ----
+        padded = np.pad(max_scores, 1, mode="constant", constant_values=-1.0)
+        local_max = np.ones_like(max_scores, dtype=bool)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                neighbor = padded[1 + dy:1 + dy + H, 1 + dx:1 + dx + W]
+                local_max &= max_scores >= neighbor
 
-      gx = xs.astype(np.float32) + 0.5
-      gy = ys.astype(np.float32) + 0.5
-      x1 = (gx - ltrb[:, 0]) * stride
-      y1 = (gy - ltrb[:, 1]) * stride
-      x2 = (gx + ltrb[:, 2]) * stride
-      y2 = (gy + ltrb[:, 3]) * stride
+        mask = (max_scores >= conf_thresh) & local_max
+        ys, xs = np.where(mask)
 
-      all_boxes.append(np.stack([x1, y1, x2, y2], axis=-1))
-      all_scores.append(max_scores[ys, xs].astype(np.float32))
-      all_cids.append(cids[ys, xs].astype(int))
+        if debug:
+            print(f"    scale {i} ({H}x{W}): stride={stride} "
+                  f"sig_max={float(cls.max()):.3f} after_peak={len(ys)}")
+
+        if len(ys) == 0:
+            continue
+
+        ltrb = box[:, ys, xs].T.astype(np.float32)
+
+        # Anchor center in pixel space
+        gx = (xs.astype(np.float32) + 0.5) * stride
+        gy = (ys.astype(np.float32) + 0.5) * stride
+
+        # ltrb is in stride units -> scale to pixels
+        x1 = gx - ltrb[:, 0] * stride
+        y1 = gy - ltrb[:, 1] * stride
+        x2 = gx + ltrb[:, 2] * stride
+        y2 = gy + ltrb[:, 3] * stride
+
+        all_boxes.append(np.stack([x1, y1, x2, y2], axis=-1))
+        all_scores.append(max_scores[ys, xs].astype(np.float32))
+        all_cids.append(cids[ys, xs].astype(int))
 
     if not all_boxes:
-      return (
-          np.empty((0, 4), dtype=np.float32),
-          np.empty((0,), dtype=np.float32),
-          np.empty((0,), dtype=int),
-      )
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=int),
+        )
+
     return _nms_per_class(
         np.concatenate(all_boxes, axis=0),
         np.concatenate(all_scores, axis=0),
@@ -532,47 +347,115 @@ def decode_rknn_outputs(
         iou_thresh=iou_thresh,
     )
 
-  # Case B: End-to-End RKNN export (1, N, 6) -> [x1, y1, x2, y2, score, class_id]
-  if first.ndim == 3 and first.shape[2] == 6:
-    o = np.squeeze(first, axis=0)
-    keep = o[:, 4] >= conf_thresh
-    o = o[keep]
-    return (
-        o[:, :4].astype(np.float32),
-        o[:, 4].astype(np.float32),
-        o[:, 5].astype(int),
-    )
 
-  # Case C: Single fused raw tensor (1, 84, 8400) or (1, 8400, 84) -> [cx, cy, w, h, cls...]
-  if 84 in first.shape:
-    o = np.squeeze(first)
-    if o.shape[0] == 84:
-      o = o.T
-    class_scores = o[:, 4:]
-    cids = np.argmax(class_scores, axis=1)
-    scores = class_scores[np.arange(len(o)), cids]
-    keep = scores >= conf_thresh
-    if not np.any(keep):
-      return (
-          np.empty((0, 4), dtype=np.float32),
-          np.empty((0,), dtype=np.float32),
-          np.empty((0,), dtype=int),
-      )
-    cx, cy, w, h = o[keep, 0], o[keep, 1], o[keep, 2], o[keep, 3]
-    boxes = np.stack([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], axis=-1).astype(np.float32)
-    return _nms_per_class(boxes, scores[keep].astype(np.float32), cids[keep].astype(int), iou_thresh=iou_thresh)
+def decode_rknn_outputs(outputs, conf_thresh, imgsz, iou_thresh=0.45):
+    """Decodes RKNN YOLO outputs into (xyxy, scores, class_ids) in letterboxed input space."""
+    if not outputs:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=int),
+        )
 
-  raise ValueError(f"Unrecognized RKNN model output shapes: {[x.shape for x in outputs]}")
+    first = outputs[0]
+
+    # Case A: Rockchip RKNN Model Zoo 9-output format (3 scales x [box(64), cls(C), obj(1)])
+    if len(outputs) == 9 and first.ndim == 4 and first.shape[1] == 64:
+        all_boxes, all_scores, all_cids = [], [], []
+        for i in range(0, 9, 3):
+            box = np.squeeze(outputs[i], axis=0)
+            cls = np.squeeze(outputs[i + 1], axis=0)
+            obj = np.squeeze(outputs[i + 2], axis=0)
+            if obj.ndim == 2:
+                obj = obj[None, :, :]
+
+            _, H, W = box.shape
+            stride = imgsz / float(H)
+
+            conf = obj * cls
+            max_scores = np.max(conf, axis=0)
+            cids = np.argmax(conf, axis=0)
+
+            ys, xs = np.where(max_scores >= conf_thresh)
+            if len(ys) == 0:
+                continue
+
+            valid_box = box[:, ys, xs].T
+            ltrb = _dfl_decode_boxes(valid_box, reg_max=16)
+
+            gx = xs.astype(np.float32) + 0.5
+            gy = ys.astype(np.float32) + 0.5
+            x1 = (gx - ltrb[:, 0]) * stride
+            y1 = (gy - ltrb[:, 1]) * stride
+            x2 = (gx + ltrb[:, 2]) * stride
+            y2 = (gy + ltrb[:, 3]) * stride
+
+            all_boxes.append(np.stack([x1, y1, x2, y2], axis=-1))
+            all_scores.append(max_scores[ys, xs].astype(np.float32))
+            all_cids.append(cids[ys, xs].astype(int))
+
+        if not all_boxes:
+            return (
+                np.empty((0, 4), dtype=np.float32),
+                np.empty((0,), dtype=np.float32),
+                np.empty((0,), dtype=int),
+            )
+        return _nms_per_class(
+            np.concatenate(all_boxes, axis=0),
+            np.concatenate(all_scores, axis=0),
+            np.concatenate(all_cids, axis=0),
+            iou_thresh=iou_thresh,
+        )
+
+    # Case A2: YOLO26 split-head format
+    if (
+        len(outputs) == 6
+        and first.ndim == 4
+        and first.shape[1] == 4
+        and outputs[3].ndim == 4
+        and outputs[3].shape[1] == len(RKNN_CLASSES)
+    ):
+        return _decode_yolo26_split(outputs, conf_thresh, imgsz, iou_thresh)
+
+    # Case B: End-to-End RKNN export (1, N, 6)
+    if first.ndim == 3 and first.shape[2] == 6:
+        o = np.squeeze(first, axis=0)
+        keep = o[:, 4] >= conf_thresh
+        o = o[keep]
+        return (
+            o[:, :4].astype(np.float32),
+            o[:, 4].astype(np.float32),
+            o[:, 5].astype(int),
+        )
+
+    # Case C: Single fused raw tensor (1, 84, 8400) or (1, 8400, 84)
+    if 84 in first.shape:
+        o = np.squeeze(first)
+        if o.shape[0] == 84:
+            o = o.T
+        class_scores = o[:, 4:]
+        cids = np.argmax(class_scores, axis=1)
+        scores = class_scores[np.arange(len(o)), cids]
+        keep = scores >= conf_thresh
+        if not np.any(keep):
+            return (
+                np.empty((0, 4), dtype=np.float32),
+                np.empty((0,), dtype=np.float32),
+                np.empty((0,), dtype=int),
+            )
+        cx, cy, w, h = o[keep, 0], o[keep, 1], o[keep, 2], o[keep, 3]
+        boxes = np.stack(
+            [cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], axis=-1
+        ).astype(np.float32)
+        return _nms_per_class(
+            boxes, scores[keep].astype(np.float32), cids[keep].astype(int),
+            iou_thresh=iou_thresh,
+        )
+
+    raise ValueError(f"Unrecognized RKNN model output shapes: {[x.shape for x in outputs]}")
 
 
-
-def process_video(
-    video_path,
-    args,
-    snapshot_dir,
-    rknn_lite,
-    class_names,
-):
+def process_video(video_path, args, snapshot_dir, rknn_lite, class_names):
     video_basename = os.path.basename(video_path)
     active_tracks = {}
 
@@ -591,16 +474,12 @@ def process_video(
 
         frames_to_skip = max(1, round(native_fps * args.sample_sec))
         sampled_fps = max(1, round(native_fps / frames_to_skip))
-        #tracker = sv.ByteTrack(
-        #    frame_rate=sampled_fps,
-        #    lost_track_buffer=300,
-        #)
         tracker = sv.ByteTrack(
             frame_rate=sampled_fps,
-            lost_track_buffer=int(sampled_fps * 10),   # ~10 s of buffer at any fps
+            lost_track_buffer=int(sampled_fps * 10),
             track_activation_threshold=0.25,
-            minimum_matching_threshold=0.7,            # default 0.8 is strict
-            minimum_consecutive_frames=2,              # reject 1-frame ghosts
+            minimum_matching_threshold=0.7,
+            minimum_consecutive_frames=2,
         )
         frame_idx = 0
 
@@ -634,18 +513,16 @@ def process_video(
 
                         if track_id not in active_tracks:
                             active_tracks[track_id] = {
-                                "class_name": class_name,   # class at first detection
+                                "class_name": class_name,
                                 "start_time": timestamp_sec,
                                 "last_seen": timestamp_sec,
-                                "peak_conf": -1.0,          # sentinel: no peak captured yet
-                                "peak_crop_bytes": b"",     # encoded JPEG of peak crop
+                                "peak_conf": -1.0,
+                                "peak_crop_bytes": b"",
                                 "snapshot_file": "",
                             }
 
                         active_tracks[track_id]["last_seen"] = timestamp_sec
 
-                        # Only consider a detection for "peak" if it beats the
-                        # current best AND we can actually extract a crop.
                         if conf_float > active_tracks[track_id]["peak_conf"]:
                             x1, y1, x2, y2 = map(int, xyxy)
                             pad_x = int((x2 - x1) * 0.1)
@@ -668,7 +545,6 @@ def process_video(
         except Exception as e:
             raise RuntimeError(f"Error decoding frames in {video_basename}: {e}")
 
-    # ---- Write one peak snapshot per track (after the whole video is done) ----
     for track_id, data in active_tracks.items():
         if data["peak_crop_bytes"]:
             snap_name = (
@@ -755,18 +631,11 @@ def main():
     rknn_lite = RKNNLite()
 
     if rknn_lite.load_rknn(model_path) != 0:
-        raise RuntimeError(
-            f"Failed loading RKNN model {model_path}"
-        )
-
+        raise RuntimeError(f"Failed loading RKNN model {model_path}")
     if rknn_lite.init_runtime() != 0:
-        raise RuntimeError(
-            "Failed initializing RKNN runtime"
-        )
+        raise RuntimeError("Failed initializing RKNN runtime")
 
     class_names = RKNN_NAMES
-
-   
 
     print(f"--> Scanning for videos in {source_dir}...")
     all_videos = []
@@ -807,11 +676,7 @@ def main():
         for vid_path in pbar:
             try:
                 events, summary = process_video(
-                    vid_path,
-                    args,
-                    snapshot_dir,
-                    rknn_lite,
-                    class_names,
+                    vid_path, args, snapshot_dir, rknn_lite, class_names,
                 )
 
                 for event in events:
