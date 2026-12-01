@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """
+Bipod RKNN Images
+Batch image processing for RKNN based NPU's, part of the Bipod suite.
 Batch-sort images into folders based on YOLO/OpenVINO object detections.
 Requires: pip install opencv-python numpy tqdm rknn-toolkit-lite2
 """
