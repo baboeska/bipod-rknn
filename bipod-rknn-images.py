@@ -116,6 +116,24 @@ def make_destination(img_path, source_dir, target_folder):
         new_filename = base_name
     return os.path.join(target_folder, relative_parent, new_filename)
 
+def process_outputs_v26_split(outputs, conf_thresh=0.40):
+    """Handles YOLO26 RKNN exports where the 3 detection heads are split (no DFL)."""
+    detected_classes = set()
+    # Outputs are typically paired: 3 box heads (1, 4, H, W) and 3 class heads (1, 80, H, W)
+    for out in outputs:
+        o = np.squeeze(out)
+        if o.ndim == 3 and o.shape[0] == len(CLASSES):  # (80, H, W) class score map
+            # Check if raw logits or already sigmoid-activated
+            if o.max() > 1.0 or o.min() < 0.0:
+                o = 1.0 / (1.0 + np.exp(-o))
+            max_scores = np.max(o, axis=0)
+            class_ids = np.argmax(o, axis=0)
+            keep = max_scores > conf_thresh
+            for cid in class_ids[keep]:
+                if 0 <= cid < len(CLASSES):
+                    detected_classes.add(CLASSES[cid])
+    return list(detected_classes)
+
 
 def process_outputs_v5(outputs, conf_thresh=0.40):
     detected_classes = set()
@@ -199,9 +217,12 @@ def process_outputs(outputs, conf_thresh=0.40):
         return process_outputs_v11_e2e(outputs, conf_thresh)
     elif len(outputs) == 9 and first.shape[1] == 64:
         return process_outputs_yolo11_zoo(outputs, conf_thresh)
+    elif len(outputs) == 6 and first.ndim == 4 and first.shape[1] in (4, len(CLASSES)):
+        return process_outputs_v26_split(outputs, conf_thresh)
     elif 84 in first.shape:
         return process_outputs_v11_raw(outputs, conf_thresh)
-    raise ValueError(f"Unrecognized model output shape: {first.shape}")
+    raise ValueError(f"Unrecognized model output shape: {[o.shape for o in outputs]}")
+
 
 
 def infer_rknn(rknn_lite, img_bgr, conf_thresh, args):
