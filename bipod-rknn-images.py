@@ -63,6 +63,7 @@ def parse_args():
     p.add_argument("--tile-size", type=int, default=DEFAULT_TILE_SIZE)
     p.add_argument("--tile-overlap", type=int, default=DEFAULT_TILE_OVERLAP)
     p.add_argument("--max-edge", type=int, default=DEFAULT_MAX_EDGE)
+    p.add_argument("--mode", choices=["resize", "tile", "auto", "hybrid"], default="hybrid")
     return p.parse_args()
 
 
@@ -252,9 +253,15 @@ def infer_rknn(rknn_lite, img_bgr, conf_thresh, args):
 
     detected_classes = set()
 
-    # 3. Decide on Tiling
+    # 3. Hybrid Mode: Fast full-image scan first; only tile if nothing was found
+    if args.mode == "hybrid":
+        detected_classes.update(run_single_infer(img_bgr))
+        if detected_classes or max(img_bgr.shape[:2]) < args.tile_threshold:
+            return detected_classes
+
+    # 4. Decide on Tiling
     use_tiles = False
-    if args.mode == "tile":
+    if args.mode in ("tile", "hybrid"):
         use_tiles = True
     elif args.mode == "auto" and max(img_bgr.shape[:2]) >= args.tile_threshold:
         use_tiles = True
@@ -269,7 +276,6 @@ def infer_rknn(rknn_lite, img_bgr, conf_thresh, args):
                 x2 = min(x + args.tile_size, w)
                 
                 crop = img_bgr[y:y2, x:x2]
-                # Pad edges so the NPU always gets a perfect 640x640 square
                 if crop.shape[0] < args.tile_size or crop.shape[1] < args.tile_size:
                     crop = cv2.copyMakeBorder(crop, 0, args.tile_size - crop.shape[0], 
                                               0, args.tile_size - crop.shape[1], 
