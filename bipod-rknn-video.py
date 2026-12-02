@@ -11,6 +11,8 @@ Example:
         -m ./yolo26s-rk3568.rknn --sample-sec 2.0
 
 BETA! May be glitchy!
+
+All your base are belong to us.
 """
 
 import argparse
@@ -33,8 +35,8 @@ import numpy as np
 MODEL_PATH = "./yolo26s-rk3568.rknn"
 DEFAULT_SOURCE = "~/Videos"
 DEFAULT_OUTPUT = "~/Video_Events"
-DEFAULT_CONF = 0.40
-DEFAULT_SAMPLE_SEC = 0.2
+DEFAULT_CONF = 0.25
+DEFAULT_SAMPLE_SEC = 0.5
 
 # Class priority: first matching class wins.
 PRIORITY = [
@@ -478,7 +480,7 @@ def process_video(video_path, args, snapshot_dir, rknn_lite, class_names):
             frame_rate=sampled_fps,
             lost_track_buffer=int(sampled_fps * 10),
             track_activation_threshold=0.25,
-            minimum_matching_threshold=0.7,
+            minimum_matching_threshold=0.5,
             minimum_consecutive_frames=2,
         )
         frame_idx = 0
