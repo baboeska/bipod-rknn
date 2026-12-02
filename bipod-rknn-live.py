@@ -9,6 +9,8 @@ Architecture:
 
 Designed for Linux first (systemd Type=notify supported); Windows/macOS supported
 for interactive testing. Test with one camera before unattended deployment.
+
+Yolo11n/s only for now, Yolo26n/s soon :)
 """
 from __future__ import annotations
 
@@ -770,7 +772,7 @@ def inference_process(
     det_cfg: dict[str, Any],
     track_cfg: dict[str, Any],
     cam_overrides: dict[str, dict[str, Any]],
-    input_queues: dict[str, Any],
+    input_queue: mp.Queue,
     output_queue: mp.Queue,
     stop_event: Any,
 ) -> None:
@@ -793,38 +795,19 @@ def inference_process(
         if rknn_lite.init_runtime() != 0:
             raise RuntimeError("Failed to initialize RKNN NPU runtime")
 
-    	put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
+        put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
         trackers: dict[str, Any] = {}
         generations: dict[str, int] = {}
         last_heartbeat = time.monotonic()
-        # Round-robin cursor over camera names; stable ordering avoids starvation.
-        rr_names = list(input_queues.keys())
-        rr_index = 0
 
         while not stop_event.is_set():
-            packet = None
-            if rr_names:
-                n_cams = len(rr_names)
-                for _ in range(n_cams):
-                    cam_name = rr_names[rr_index % n_cams]
-                    rr_index = (rr_index + 1) % n_cams
-                    q = input_queues.get(cam_name)
-                    if q is None:
-                        continue
-                    try:
-                        packet = q.get_nowait()
-                        break
-                    except queue.Empty:
-                        continue
-                    except (ValueError, OSError):
-                        continue
-
-            if packet is None:
+            try:
+                packet = input_queue.get(timeout=0.5)
+            except queue.Empty:
                 now = time.monotonic()
                 if now - last_heartbeat >= 5.0:
                     put_latest(output_queue, (HEARTBEAT_SENTINEL, now))
                     last_heartbeat = now
-                stop_event.wait(0.02)
                 continue
 
             name, generation, sequence, timestamp, frame = packet
@@ -1538,7 +1521,7 @@ class Supervisor:
         self.stop = self.ctx.Event()
         self.thread_stop = threading.Event()
         self.status_queue = self.ctx.Queue(maxsize=64)
-        self.inference_inputs: dict[str, Any] = {}
+        self.inference_input: Any = None
         self.inference_output: Any = None
         self.model_path = str(model_path)
         self.model_cfg = cfg.get("detection", {})
@@ -1594,10 +1577,6 @@ class Supervisor:
         self.next_infer: dict[str, float] = {name: 0.0 for name in cfg["cameras"]}
         self.last_infer_sequence: dict[str, int] = {name: 0 for name in cfg["cameras"]}
         self.latest: dict[str, FramePacket] = {}
-        # Supervisor-side monotonic timestamp of when each camera's latest frame arrived.
-        # Kept separate from FramePacket.timestamp (camera-process monotonic) so staleness
-        # checks are valid cross-platform and immune to child clock skew.
-        self.last_frame_seen_at: dict[str, float] = {name: 0.0 for name in cfg["cameras"]}
         self.last_heartbeat = time.monotonic()
 
     def start_camera(self, name: str) -> None:
@@ -1639,18 +1618,13 @@ class Supervisor:
             return
         if self.infer_process:
             terminate_process(self.infer_process, grace_sec=2.0)
-        for q in self.inference_inputs.values():
-            close_mp_queue(q)
+        close_mp_queue(self.inference_input)
         close_mp_queue(self.inference_output)
         
         self.track_ledger.flush(reason="inference_restart")
         self.inference_session += 1
 
-        # One single-slot input queue per camera: a camera can have at most one
-        # in-flight frame, and no camera can evict another camera's frame.
-        self.inference_inputs = {
-            name: self.ctx.Queue(maxsize=1) for name in self.recorders
-        }
+        self.inference_input = self.ctx.Queue(maxsize=max(2, len(self.recorders) * 2))
         self.inference_output = self.ctx.Queue(maxsize=max(4, len(self.recorders) * 4))
         self.inference_ready = False
         self.pending_inference.clear()
@@ -1666,7 +1640,7 @@ class Supervisor:
                 self.model_cfg,
                 self.track_cfg,
                 self.cam_overrides,
-                self.inference_inputs,
+                self.inference_input,
                 self.inference_output,
                 self.stop,
             ),
@@ -1719,7 +1693,6 @@ class Supervisor:
             self.camera_status[name] = status
             if status in ("disconnected", "worker_error", "disabled"):
                 self.latest.pop(name, None)
-                self.last_frame_seen_at[name] = 0.0
                 self.last_infer_sequence[name] = 0
                 self.next_infer[name] = 0.0
                 self.pending_inference.pop(name, None)
@@ -1752,11 +1725,8 @@ class Supervisor:
             name, generation, sequence, result_time, classes, count, tracks = result
             self.last_infer_heartbeat = result_time
             self.last_infer_result = result_time
-            # Any result for the current generation clears the pending slot, regardless
-            # of sequence ordering. Out-of-order results are possible when the inference
-            # worker restarts mid-flight; the pending entry is only a flow-control latch.
             pending = self.pending_inference.get(name)
-            if pending is not None and pending[0] == generation:
+            if pending and pending[0] == generation and pending[1] <= sequence:
                 self.pending_inference.pop(name, None)
 
             packet = self.latest.get(name)
@@ -1768,17 +1738,12 @@ class Supervisor:
 
 
     def _dispatch_inference(self, name: str, packet: FramePacket, pending_timeout: float) -> None:
-        if not self.inference_ready:
+        if not self.inference_ready or self.inference_input is None:
             return
-        q = self.inference_inputs.get(name)
-        if q is None:
-            return
-
         now = time.monotonic()
         pending = self.pending_inference.get(name)
         if pending is not None:
-            # Stale pending slot — the inference worker never returned (crash, restart,
-            # evicted frame from an older code path). Clear it and allow re-dispatch.
+            # Clear stale pending slots if a queued frame was evicted before processing.
             if now - pending[2] > pending_timeout:
                 LOG.warning("Clearing stale pending inference request for %s (seq=%s)", name, pending[1])
                 self.pending_inference.pop(name, None)
@@ -1791,16 +1756,12 @@ class Supervisor:
             return
 
         payload = (name, packet.generation, packet.sequence, packet.timestamp, packet.frame)
-        try:
-            q.put_nowait(payload)
-        except queue.Full:
-            # Per-camera queue is size 1 and pending was None, so this shouldn't happen.
-            # If it does, drop the frame; the next one will dispatch.
-            LOG.debug("Inference queue full for %s; dropping seq=%s", name, packet.sequence)
-            return
-        except (ValueError, OSError):
-            # Queue was closed during inference restart.
-            return
+        evicted = put_latest(self.inference_input, payload)
+        if evicted is not None and isinstance(evicted, tuple) and len(evicted) >= 3:
+            ev_name, ev_gen, ev_seq = evicted[0], evicted[1], evicted[2]
+            ev_pending = self.pending_inference.get(ev_name)
+            if ev_pending and ev_pending[0] == ev_gen and ev_pending[1] == ev_seq:
+                self.pending_inference.pop(ev_name, None)
 
         self.pending_inference[name] = (packet.generation, packet.sequence, now)
         self.last_infer_sequence[name] = packet.sequence
@@ -1834,10 +1795,7 @@ class Supervisor:
                 now = time.monotonic()
 
                 for name, proc in list(self.camera_processes.items()):
-                    # Use supervisor-side monotonic arrival time for staleness — never the
-                    # camera-process monotonic timestamp, which is not portable cross-process.
-                    seen_at = self.last_frame_seen_at.get(name, 0.0)
-                    stale_since = seen_at if seen_at > 0 else self.camera_started_at[name]
+                    stale_since = self.latest[name].timestamp if name in self.latest else self.camera_started_at[name]
                     age = now - stale_since if stale_since > 0 else 0.0
                     camera_stale = (
                         proc.is_alive()
@@ -1856,7 +1814,6 @@ class Supervisor:
                         self.recorders[name].disconnect("camera_process_restart")
                         self.track_ledger.finalize_camera(name, "camera_process_restart")
                         self.latest.pop(name, None)
-                        self.last_frame_seen_at[name] = 0.0
                         self.pending_inference.pop(name, None)
                         if proc.is_alive():
                             terminate_process(proc, self.camera_stop.get(name), grace_sec=3.0)
@@ -1884,7 +1841,6 @@ class Supervisor:
                                     ):
                                         self.camera_restart_backoff[name] = self.camera_restart_initial
                                     self.latest[name] = packet
-                                    self.last_frame_seen_at[name] = now
                                     self.recorders[name].consume(packet)
                                     self._dispatch_inference(name, packet, pending_expire)
 
@@ -1940,9 +1896,7 @@ class Supervisor:
                             "alive": self.camera_processes[n].is_alive() if n in self.camera_processes else False,
                             "recording": self.recorders[n].writer is not None,
                             "rec_errors": self.recorders[n].error_count,
-                            "last_frame_age": round(now - self.last_frame_seen_at[n], 1)
-                            if self.last_frame_seen_at.get(n, 0.0) > 0
-                            else None,
+                            "last_frame_age": round(now - self.latest[n].timestamp, 1) if n in self.latest else None,
                             "last_inference_age": round(now - self.recorders[n].inference_at, 1)
                             if self.recorders[n].inference_at
                             else None,
@@ -2004,11 +1958,11 @@ class Supervisor:
                 self.storage.close()
             else:
                 LOG.warning("Storage manager thread did not exit within timeout; skipping final cleanup")
-            for q in (
-                list(self.frame_queues.values())
-                + list(self.inference_inputs.values())
-                + [self.status_queue, self.inference_output]
-            ):
+            for q in list(self.frame_queues.values()) + [
+                self.status_queue,
+                self.inference_input,
+                self.inference_output,
+            ]:
                 close_mp_queue(q)
             sd_notify("STOPPING=1\nSTATUS=Bipod Live v4.20 stopped")
 
