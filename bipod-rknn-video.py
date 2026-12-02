@@ -372,7 +372,7 @@ def decode_rknn_outputs(outputs, conf_thresh, imgsz, iou_thresh=0.45):
             _, H, W = box.shape
             stride = imgsz / float(H)
 
-            conf = obj * cls
+            conf = cls
             max_scores = np.max(conf, axis=0)
             cids = np.argmax(conf, axis=0)
 
