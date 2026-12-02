@@ -30,7 +30,7 @@ from rknnlite.api import RKNNLite
 MODEL_PATH = "yolo26s-rk3568.rknn"
 DEFAULT_SOURCE = "~/Pictures/"
 DEFAULT_OUTPUT = "~/Pictures_Sorted"
-DEFAULT_CONF = 0.40
+DEFAULT_CONF = 0.3
 DEFAULT_MODE = "hybrid"
 DEFAULT_TILE_THRESHOLD = 1000
 DEFAULT_TILE_SIZE = 640
@@ -241,16 +241,22 @@ def process_outputs_v11_raw(outputs, conf_thresh=0.40):
     return list(detected_classes)
 
 
-def process_outputs_yolo11_zoo(outputs, conf_thresh=0.40):
+def process_outputs_yolo11_zoo(outputs, conf_thresh=0.25):
+    """YOLO11 RKNN Model Zoo: use class probabilities directly."""
     detected_classes = set()
+
     for i in range(0, len(outputs), 3):
-        obj = np.squeeze(outputs[i + 2])
         cls = np.squeeze(outputs[i + 1])
-        conf = obj * cls
-        class_ids, _, _ = np.where(conf > conf_thresh)
-        for cid in class_ids:
-            if 0 <= int(cid) < len(CLASSES):
-                detected_classes.add(CLASSES[int(cid)])
+
+        if cls.ndim != 3 or cls.shape[0] != len(CLASSES):
+            continue
+
+        # The third output is an auxiliary helper, not objectness.
+        class_present = np.any(cls >= conf_thresh, axis=(1, 2))
+
+        for cid in np.where(class_present)[0]:
+            detected_classes.add(CLASSES[int(cid)])
+
     return list(detected_classes)
 
 
@@ -326,7 +332,7 @@ def infer_rknn(rknn_lite, img_bgr, conf_thresh, args):
     # 3. Hybrid Mode: Fast full-image scan first; only tile if nothing was found
     if args.mode == "hybrid":
         detected_classes.update(run_single_infer(img_bgr))
-        if detected_classes or max(img_bgr.shape[:2]) < args.tile_threshold:
+        if max(img_bgr.shape[:2]) < args.tile_threshold:
             return detected_classes
 
     # 4. Decide on Tiling
