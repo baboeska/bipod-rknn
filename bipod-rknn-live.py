@@ -1527,7 +1527,7 @@ class Supervisor:
         self.model_cfg = cfg.get("detection", {})
         self.track_cfg = cfg.get("tracking", {})
         self.cam_overrides = {
-            name: {k: v for k, v in item.items() if k in ("confidence", "interval", "tile_size", "tile_overlap", "imgsz", "classes")}
+            name: {k: v for k, v in item.items() if k in ("confidence", "interval", "tile_size", "tile_overlap", "imgsz", "classes", "iou_threshold",)}
             for name, item in cfg["cameras"].items()
         }
         self.storage = StorageManager(cfg.get("storage", {}), output)
