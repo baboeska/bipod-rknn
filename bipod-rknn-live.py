@@ -212,7 +212,7 @@ def force_kill_tree(proc: mp.Process | None) -> None:
             LOG.debug("taskkill failed for pid %s", pid, exc_info=True)
     else:
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            proc.kill()
         except (ProcessLookupError, PermissionError):
             try:
                 proc.kill()
@@ -698,7 +698,7 @@ def decode_rknn_outputs(
       _, H, W = box.shape
       stride = imgsz / float(H)
 
-      conf = obj  # (C, H, W)
+      conf = cls  # (C, H, W)
       max_scores = np.max(conf, axis=0)  # (H, W)
       cids = np.argmax(conf, axis=0)  # (H, W)
 
