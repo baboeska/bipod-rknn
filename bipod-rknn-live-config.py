@@ -67,7 +67,7 @@ recording:
   fps: 15
   prebuffer_seconds: 5.0
   # Keep conservative (64-128 MB per camera) on 8 GB RAM systems
-  prebuffer_max_mb: 128
+  prebuffer_max_mb: 384
   post_event_seconds: 10.0
   max_event_seconds: 3600
 
