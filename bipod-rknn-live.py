@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bipod Live v4.20 - supervised multi-camera event recorder (Reliability Patch).
+"""Bipod Live v4.21 - supervised multi-camera event recorder (YOLO26 support).
 
 Architecture:
   * One restartable capture process per camera (RTSP/OpenCV reconnection).
@@ -7,10 +7,15 @@ Architecture:
   * Main process owns event recording, pre-event buffers, SQLite archive and cleanup.
   * Bounded IPC queues with active request/generation tracking and recovery.
 
+Supported model formats (auto-detected in decode_rknn_outputs):
+  * YOLOv5 RKNN (9 outputs, 255 channels)
+  * YOLO11 RKNN Model Zoo (9 outputs, 64 DFL channels)
+  * YOLO11 end-to-end (1, N, 6)
+  * YOLO11 raw (84 in shape)
+  * YOLO26S split-head (6 outputs: 3 box + 3 class, no DFL)
+
 Designed for Linux first (systemd Type=notify supported); Windows/macOS supported
 for interactive testing. Test with one camera before unattended deployment.
-
-Yolo11n/s only for now, Yolo26n/s soon :)
 """
 from __future__ import annotations
 
@@ -42,7 +47,7 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
-VERSION = "4.20"
+VERSION = "4.21"
 SCRIPT_DIR = Path(__file__).resolve().parent
 LOG = logging.getLogger("bipod")
 
@@ -118,7 +123,6 @@ def validate_config(cfg: dict[str, Any]) -> None:
         raise ValueError("tracks.min_duration_seconds must be >=0")
 
     storage = cfg.get("storage", {})
-    
     trigger = float(storage.get("cleanup_trigger_percent", 95))
     target = float(storage.get("cleanup_target_percent", 85))
     if not 0 < target < trigger <= 100:
@@ -138,7 +142,6 @@ def validate_config(cfg: dict[str, Any]) -> None:
 
 
 def sd_notify(message: str) -> None:
-    """Best-effort systemd notification; no-op outside a Type=notify service."""
     address = os.environ.get("NOTIFY_SOCKET")
     if not address:
         return
@@ -156,7 +159,6 @@ def sd_notify(message: str) -> None:
 
 
 def put_latest(target: mp.Queue, item: Any) -> Any | None:
-    """Bounded latest-value queue: discard oldest item if full and return evicted item."""
     evicted = None
     try:
         target.put_nowait(item)
@@ -175,7 +177,6 @@ def put_latest(target: mp.Queue, item: Any) -> Any | None:
 
 
 def close_mp_queue(q: Any) -> None:
-    """Safely close and detach a multiprocessing queue without hanging shutdown."""
     if q is None:
         return
     try:
@@ -192,8 +193,8 @@ def close_mp_queue(q: Any) -> None:
     except Exception:
         pass
 
+
 def force_kill_tree(proc: mp.Process | None) -> None:
-    """Kill a process and all its descendants, bypassing graceful shutdown."""
     if proc is None or not proc.is_alive():
         return
     pid = proc.pid
@@ -212,7 +213,7 @@ def force_kill_tree(proc: mp.Process | None) -> None:
             LOG.debug("taskkill failed for pid %s", pid, exc_info=True)
     else:
         try:
-            proc.kill()
+            os.killpg(os.getpgid(pid), signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             try:
                 proc.kill()
@@ -225,7 +226,6 @@ def force_kill_tree(proc: mp.Process | None) -> None:
 
 
 def terminate_process(proc: mp.Process | None, stop_ev: Any = None, grace_sec: float = 5.0) -> None:
-    """Gracefully stop a child process, escalating to SIGTERM then SIGKILL."""
     if proc is None:
         return
     if stop_ev is not None:
@@ -238,7 +238,7 @@ def terminate_process(proc: mp.Process | None, stop_ev: Any = None, grace_sec: f
             proc.join(timeout=grace_sec)
         if proc.is_alive():
             if sys.platform.startswith("win"):
-                force_kill_tree(proc)  
+                force_kill_tree(proc)
             else:
                 proc.terminate()
                 proc.join(timeout=3.0)
@@ -266,7 +266,7 @@ class HttpMjpegStream:
         self.release()
         req = urllib.request.Request(
             self.url,
-            headers={"User-Agent": "BipodLive/4.20", "Accept": "multipart/x-mixed-replace, image/jpeg, */*"},
+            headers={"User-Agent": "BipodLive/4.21", "Accept": "multipart/x-mixed-replace, image/jpeg, */*"},
         )
         try:
             self._resp = urllib.request.urlopen(req, timeout=self.open_timeout_sec)
@@ -526,86 +526,18 @@ def make_tiles(frame: np.ndarray, tile_size: int, overlap: int):
 
 
 RKNN_CLASSES = [
-    "person",
-    "bicycle",
-    "car",
-    "motorcycle",
-    "airplane",
-    "bus",
-    "train",
-    "truck",
-    "boat",
-    "traffic light",
-    "fire hydrant",
-    "stop sign",
-    "parking meter",
-    "bench",
-    "bird",
-    "cat",
-    "dog",
-    "horse",
-    "sheep",
-    "cow",
-    "elephant",
-    "bear",
-    "zebra",
-    "giraffe",
-    "backpack",
-    "umbrella",
-    "handbag",
-    "tie",
-    "suitcase",
-    "frisbee",
-    "skis",
-    "snowboard",
-    "sports ball",
-    "kite",
-    "baseball bat",
-    "baseball glove",
-    "skateboard",
-    "surfboard",
-    "tennis racket",
-    "bottle",
-    "wine glass",
-    "cup",
-    "fork",
-    "knife",
-    "spoon",
-    "bowl",
-    "banana",
-    "apple",
-    "sandwich",
-    "orange",
-    "broccoli",
-    "carrot",
-    "hot dog",
-    "pizza",
-    "donut",
-    "cake",
-    "chair",
-    "couch",
-    "potted plant",
-    "bed",
-    "dining table",
-    "toilet",
-    "tv",
-    "laptop",
-    "mouse",
-    "remote",
-    "keyboard",
-    "cell phone",
-    "microwave",
-    "oven",
-    "toaster",
-    "sink",
-    "refrigerator",
-    "book",
-    "clock",
-    "vase",
-    "scissors",
-    "teddy bear",
-    "hair drier",
-    "toothbrush",
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
+    "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+    "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra",
+    "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket", "bottle", "wine glass", "cup",
+    "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
+    "hair drier", "toothbrush",
 ]
 RKNN_NAMES = {i: name for i, name in enumerate(RKNN_CLASSES)}
 
@@ -669,6 +601,78 @@ def _nms_per_class(
   return boxes[keep_idx], scores[keep_idx], class_ids[keep_idx]
 
 
+def _decode_yolo26_split(
+    outputs: list[np.ndarray],
+    conf_thresh: float,
+    imgsz: int,
+    iou_thresh: float,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decodes YOLO26 split-head RKNN exports.
+
+    Layout (6 outputs):
+        out[0..2]  box  heads: (1, 4, H, W)  strides 8, 16, 32
+        out[3..5]  class heads: (1, C, H, W)  CHW, raw logits
+
+    Box channels are (left, top, right, bottom) distances in **stride units**
+    (matching YOLO11 RKNN Model Zoo convention), relative to the anchor cell
+    center. Multiply by stride to get pixel distances.
+
+    Class logits -> sigmoid, then 8-neighbor peak filter before thresholding.
+    """
+    all_boxes, all_scores, all_cids = [], [], []
+
+    for i in range(3):
+        box = np.squeeze(outputs[i], axis=0)        # (4, H, W)
+        cls = np.squeeze(outputs[i + 3], axis=0)    # (C, H, W)
+        _, H, W = box.shape
+        stride = imgsz / float(H)
+
+        if cls.max() > 1.0 or cls.min() < 0.0:
+            cls = 1.0 / (1.0 + np.exp(-cls))
+
+        max_scores = np.max(cls, axis=0)
+        cids = np.argmax(cls, axis=0)
+
+        padded = np.pad(max_scores, 1, mode="constant", constant_values=-1.0)
+        local_max = np.ones_like(max_scores, dtype=bool)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dy == 0 and dx == 0:
+                    continue
+                neighbor = padded[1 + dy:1 + dy + H, 1 + dx:1 + dx + W]
+                local_max &= max_scores >= neighbor
+
+        mask = (max_scores >= conf_thresh) & local_max
+        ys, xs = np.where(mask)
+        if len(ys) == 0:
+            continue
+
+        ltrb = box[:, ys, xs].T.astype(np.float32)
+        gx = (xs.astype(np.float32) + 0.5) * stride
+        gy = (ys.astype(np.float32) + 0.5) * stride
+        x1 = gx - ltrb[:, 0] * stride
+        y1 = gy - ltrb[:, 1] * stride
+        x2 = gx + ltrb[:, 2] * stride
+        y2 = gy + ltrb[:, 3] * stride
+
+        all_boxes.append(np.stack([x1, y1, x2, y2], axis=-1))
+        all_scores.append(max_scores[ys, xs].astype(np.float32))
+        all_cids.append(cids[ys, xs].astype(int))
+
+    if not all_boxes:
+        return (
+            np.empty((0, 4), dtype=np.float32),
+            np.empty((0,), dtype=np.float32),
+            np.empty((0,), dtype=int),
+        )
+    return _nms_per_class(
+        np.concatenate(all_boxes, axis=0),
+        np.concatenate(all_scores, axis=0),
+        np.concatenate(all_cids, axis=0),
+        iou_thresh=iou_thresh,
+    )
+
+
 def decode_rknn_outputs(
     outputs: list[np.ndarray],
     conf_thresh: float,
@@ -685,29 +689,29 @@ def decode_rknn_outputs(
 
   first = outputs[0]
 
-  # Case A: Rockchip RKNN Model Zoo 9-output format (3 scales x [box(64), cls(C), obj(1)])
+  # Case A: Rockchip RKNN Model Zoo 9-output format (YOLO11: 3 x [box(64), cls, obj])
   if len(outputs) == 9 and first.ndim == 4 and first.shape[1] == 64:
     all_boxes, all_scores, all_cids = [], [], []
     for i in range(0, 9, 3):
-      box = np.squeeze(outputs[i], axis=0)  # (64, H, W)
-      cls = np.squeeze(outputs[i + 1], axis=0)  # (C, H, W)
-      obj = np.squeeze(outputs[i + 2], axis=0)  # (1, H, W) or (H, W)
+      box = np.squeeze(outputs[i], axis=0)
+      cls = np.squeeze(outputs[i + 1], axis=0)
+      obj = np.squeeze(outputs[i + 2], axis=0)
       if obj.ndim == 2:
         obj = obj[None, :, :]
 
       _, H, W = box.shape
       stride = imgsz / float(H)
 
-      conf = cls  # (C, H, W)
-      max_scores = np.max(conf, axis=0)  # (H, W)
-      cids = np.argmax(conf, axis=0)  # (H, W)
+      conf = obj * cls
+      max_scores = np.max(conf, axis=0)
+      cids = np.argmax(conf, axis=0)
 
       ys, xs = np.where(max_scores >= conf_thresh)
       if len(ys) == 0:
         continue
 
-      valid_box = box[:, ys, xs].T  # (N, 64)
-      ltrb = _dfl_decode_boxes(valid_box, reg_max=16)  # (N, 4)
+      valid_box = box[:, ys, xs].T
+      ltrb = _dfl_decode_boxes(valid_box, reg_max=16)
 
       gx = xs.astype(np.float32) + 0.5
       gy = ys.astype(np.float32) + 0.5
@@ -732,6 +736,17 @@ def decode_rknn_outputs(
         np.concatenate(all_cids, axis=0),
         iou_thresh=iou_thresh,
     )
+
+  # Case A2: YOLO26 split-head format
+  #   6 outputs, box heads have 4 channels, class heads have len(RKNN_CLASSES).
+  if (
+      len(outputs) == 6
+      and first.ndim == 4
+      and first.shape[1] == 4
+      and outputs[3].ndim == 4
+      and outputs[3].shape[1] == len(RKNN_CLASSES)
+  ):
+    return _decode_yolo26_split(outputs, conf_thresh, imgsz, iou_thresh)
 
   # Case B: End-to-End RKNN export (1, N, 6) -> [x1, y1, x2, y2, score, class_id]
   if first.ndim == 3 and first.shape[2] == 6:
@@ -772,7 +787,7 @@ def inference_process(
     det_cfg: dict[str, Any],
     track_cfg: dict[str, Any],
     cam_overrides: dict[str, dict[str, Any]],
-    input_queue: mp.Queue,
+    input_queues: dict[str, Any],
     output_queue: mp.Queue,
     stop_event: Any,
 ) -> None:
@@ -786,7 +801,6 @@ def inference_process(
     rknn_lite = None
     try:
         from rknnlite.api import RKNNLite
-        ## from trackers import ByteTrackTracker
         import supervision as sv
 
         rknn_lite = RKNNLite()
@@ -799,15 +813,33 @@ def inference_process(
         trackers: dict[str, Any] = {}
         generations: dict[str, int] = {}
         last_heartbeat = time.monotonic()
+        rr_names = list(input_queues.keys())
+        rr_index = 0
 
         while not stop_event.is_set():
-            try:
-                packet = input_queue.get(timeout=0.5)
-            except queue.Empty:
+            packet = None
+            if rr_names:
+                n_cams = len(rr_names)
+                for _ in range(n_cams):
+                    cam_name = rr_names[rr_index % n_cams]
+                    rr_index = (rr_index + 1) % n_cams
+                    q = input_queues.get(cam_name)
+                    if q is None:
+                        continue
+                    try:
+                        packet = q.get_nowait()
+                        break
+                    except queue.Empty:
+                        continue
+                    except (ValueError, OSError):
+                        continue
+
+            if packet is None:
                 now = time.monotonic()
                 if now - last_heartbeat >= 5.0:
                     put_latest(output_queue, (HEARTBEAT_SENTINEL, now))
                     last_heartbeat = now
+                stop_event.wait(0.02)
                 continue
 
             name, generation, sequence, timestamp, frame = packet
@@ -822,12 +854,12 @@ def inference_process(
             if generations.get(name) != generation:
                 generations[name] = generation
                 trackers[name] = sv.ByteTrack(
-    			track_activation_threshold=float(track_cfg.get("activation_threshold", 0.25)),
-    			lost_track_buffer=int(track_cfg.get("lost_track_buffer", 30)),
-    			minimum_matching_threshold=float(track_cfg.get("minimum_iou_threshold", 0.1)),
-    			frame_rate=int(track_cfg.get("reference_fps", 30)),
-    			minimum_consecutive_frames=int(track_cfg.get("minimum_consecutive_frames", 1)),
-		)
+                    track_activation_threshold=float(track_cfg.get("activation_threshold", 0.25)),
+                    lost_track_buffer=int(track_cfg.get("lost_track_buffer", 30)),
+                    minimum_matching_threshold=float(track_cfg.get("minimum_iou_threshold", 0.1)),
+                    frame_rate=int(track_cfg.get("reference_fps", 30)),
+                    minimum_consecutive_frames=int(track_cfg.get("minimum_consecutive_frames", 1)),
+                )
 
             boxes, scores, classes = [], [], []
             for ox, oy, tile in make_tiles(frame, tile_size, tile_overlap):
@@ -845,7 +877,6 @@ def inference_process(
                 if len(xy) == 0:
                     continue
 
-                # Undo letterbox padding & scaling back to tile coordinates, then add tile offset
                 xy[:, [0, 2]] = (xy[:, [0, 2]] - pad_left) / ratio + ox
                 xy[:, [1, 3]] = (xy[:, [1, 3]] - pad_top) / ratio + oy
 
@@ -922,7 +953,7 @@ class FramePacket:
     sequence: int
     generation: int
 
-@dataclass 
+@dataclass
 class TrackRecord:
     camera: str
     session: int
@@ -933,7 +964,7 @@ class TrackRecord:
     last_seen_mono: float
     last_seen_iso: str
     detections: int = 1
-    
+
 class TrackCsvWriter:
     """Append-only CSV of completed tracks; one writer process only."""
 
@@ -1069,7 +1100,7 @@ class TrackLedger:
             if rows and self.writer is not None:
                 self.writer.append(rows)
                 LOG.info("Wrote %d track rows (%s)", len(rows), reason or "flush")
-    
+
 class StorageManager:
     """SQLite event index and disk space manager."""
     def __init__(self, cfg: dict[str, Any], output: Path):
@@ -1107,7 +1138,6 @@ class StorageManager:
         self.reconcile()
 
     def _validate_media(self, path: Path) -> tuple[bool, float]:
-        """Verify media has at least one readable frame and estimate duration."""
         if not path.is_file() or path.stat().st_size < 4096:
             return False, 0.0
         probe = cv2.VideoCapture(str(path))
@@ -1132,9 +1162,6 @@ class StorageManager:
                 if not Path(raw).is_file():
                     self.db.execute("DELETE FROM events WHERE id=?", (event_id,))
 
-            # Salvage readable partials into recovered_*.mp4; preserve unreadable/small
-            # partials in place as potential tamper/cutoff evidence without letting them
-            # silently escape disk accounting.
             for partial in sorted(self.output.glob("*.partial.mp4")):
                 try:
                     ok, duration = self._validate_media(partial)
@@ -1212,7 +1239,6 @@ class StorageManager:
             self.db.commit()
 
     def disk_accounting(self) -> dict[str, int]:
-        """Compute total archive usage including active/unindexed partial files on disk."""
         with self.lock:
             row = self.db.execute("SELECT COALESCE(SUM(size), 0) FROM events").fetchone()
             indexed_bytes = int(row[0] or 0)
@@ -1446,7 +1472,6 @@ class CameraRecorder:
             self.active_classes.clear()
 
     def consume(self, packet: FramePacket) -> None:
-        """Process a frame safely; recording errors are isolated to this camera."""
         try:
             self.last_frame_at = packet.timestamp
             self.buffer.append(packet)
@@ -1521,18 +1546,18 @@ class Supervisor:
         self.stop = self.ctx.Event()
         self.thread_stop = threading.Event()
         self.status_queue = self.ctx.Queue(maxsize=64)
-        self.inference_input: Any = None
+        self.inference_inputs: dict[str, Any] = {}
         self.inference_output: Any = None
         self.model_path = str(model_path)
         self.model_cfg = cfg.get("detection", {})
         self.track_cfg = cfg.get("tracking", {})
         self.cam_overrides = {
-            name: {k: v for k, v in item.items() if k in ("confidence", "interval", "tile_size", "tile_overlap", "imgsz", "classes", "iou_threshold",)}
+            name: {k: v for k, v in item.items() if k in ("confidence", "interval", "tile_size", "tile_overlap", "imgsz", "classes")}
             for name, item in cfg["cameras"].items()
         }
         self.storage = StorageManager(cfg.get("storage", {}), output)
         self.recorders = {name: CameraRecorder(name, cfg, output, self.storage) for name in cfg["cameras"]}
-        
+
         tracks_cfg = cfg.get("tracks", {})
         csv_path = output / str(tracks_cfg.get("csv", "tracks.csv"))
         self.track_writer = TrackCsvWriter(csv_path) if bool(tracks_cfg.get("enabled", True)) else None
@@ -1572,11 +1597,11 @@ class Supervisor:
         self.infer_restart_backoff = self.infer_restart_initial
         self.next_inference_restart = 0.0
 
-        # Track in-flight inference requests per camera: (generation, sequence, dispatched_at)
         self.pending_inference: dict[str, tuple[int, int, float]] = {}
         self.next_infer: dict[str, float] = {name: 0.0 for name in cfg["cameras"]}
         self.last_infer_sequence: dict[str, int] = {name: 0 for name in cfg["cameras"]}
         self.latest: dict[str, FramePacket] = {}
+        self.last_frame_seen_at: dict[str, float] = {name: 0.0 for name in cfg["cameras"]}
         self.last_heartbeat = time.monotonic()
 
     def start_camera(self, name: str) -> None:
@@ -1618,13 +1643,16 @@ class Supervisor:
             return
         if self.infer_process:
             terminate_process(self.infer_process, grace_sec=2.0)
-        close_mp_queue(self.inference_input)
+        for q in self.inference_inputs.values():
+            close_mp_queue(q)
         close_mp_queue(self.inference_output)
-        
+
         self.track_ledger.flush(reason="inference_restart")
         self.inference_session += 1
 
-        self.inference_input = self.ctx.Queue(maxsize=max(2, len(self.recorders) * 2))
+        self.inference_inputs = {
+            name: self.ctx.Queue(maxsize=1) for name in self.recorders
+        }
         self.inference_output = self.ctx.Queue(maxsize=max(4, len(self.recorders) * 4))
         self.inference_ready = False
         self.pending_inference.clear()
@@ -1640,7 +1668,7 @@ class Supervisor:
                 self.model_cfg,
                 self.track_cfg,
                 self.cam_overrides,
-                self.inference_input,
+                self.inference_inputs,
                 self.inference_output,
                 self.stop,
             ),
@@ -1680,7 +1708,6 @@ class Supervisor:
 
             if name not in self.recorders:
                 continue
-            # Ignore stale status events from superseded worker generations.
             if msg_gen < self.camera_active_gen.get(name, 0):
                 LOG.debug("Ignoring stale status from %s gen=%s (active=%s): %s", name, msg_gen, self.camera_active_gen[name], status)
                 continue
@@ -1688,16 +1715,16 @@ class Supervisor:
             previous_gen = self.camera_active_gen.get(name, 0)
             self.camera_active_gen[name] = max(previous_gen, msg_gen)
             if previous_gen and msg_gen > previous_gen:
-                # Tracker resets IDs on generation bump; flush old rows so IDs don't collide.
                 self.track_ledger.finalize_camera(name, f"generation_change {previous_gen}->{msg_gen}")
             self.camera_status[name] = status
             if status in ("disconnected", "worker_error", "disabled"):
                 self.latest.pop(name, None)
+                self.last_frame_seen_at[name] = 0.0
                 self.last_infer_sequence[name] = 0
                 self.next_infer[name] = 0.0
                 self.pending_inference.pop(name, None)
                 self.recorders[name].disconnect(status)
-                self.track_ledger.finalize_camera(name, status) 
+                self.track_ledger.finalize_camera(name, status)
                 LOG.warning("Camera %s status=%s detail=%s", name, status, detail)
             else:
                 LOG.info("Camera %s status=%s %s", name, status, detail)
@@ -1726,7 +1753,7 @@ class Supervisor:
             self.last_infer_heartbeat = result_time
             self.last_infer_result = result_time
             pending = self.pending_inference.get(name)
-            if pending and pending[0] == generation and pending[1] <= sequence:
+            if pending is not None and pending[0] == generation:
                 self.pending_inference.pop(name, None)
 
             packet = self.latest.get(name)
@@ -1734,16 +1761,17 @@ class Supervisor:
                 continue
             self.recorders[name].note_inference(generation, packet.generation, result)
             self.track_ledger.update(name, self.inference_session, tracks, result_time)
-            
-
 
     def _dispatch_inference(self, name: str, packet: FramePacket, pending_timeout: float) -> None:
-        if not self.inference_ready or self.inference_input is None:
+        if not self.inference_ready:
             return
+        q = self.inference_inputs.get(name)
+        if q is None:
+            return
+
         now = time.monotonic()
         pending = self.pending_inference.get(name)
         if pending is not None:
-            # Clear stale pending slots if a queued frame was evicted before processing.
             if now - pending[2] > pending_timeout:
                 LOG.warning("Clearing stale pending inference request for %s (seq=%s)", name, pending[1])
                 self.pending_inference.pop(name, None)
@@ -1756,12 +1784,13 @@ class Supervisor:
             return
 
         payload = (name, packet.generation, packet.sequence, packet.timestamp, packet.frame)
-        evicted = put_latest(self.inference_input, payload)
-        if evicted is not None and isinstance(evicted, tuple) and len(evicted) >= 3:
-            ev_name, ev_gen, ev_seq = evicted[0], evicted[1], evicted[2]
-            ev_pending = self.pending_inference.get(ev_name)
-            if ev_pending and ev_pending[0] == ev_gen and ev_pending[1] == ev_seq:
-                self.pending_inference.pop(ev_name, None)
+        try:
+            q.put_nowait(payload)
+        except queue.Full:
+            LOG.debug("Inference queue full for %s; dropping seq=%s", name, packet.sequence)
+            return
+        except (ValueError, OSError):
+            return
 
         self.pending_inference[name] = (packet.generation, packet.sequence, now)
         self.last_infer_sequence[name] = packet.sequence
@@ -1795,7 +1824,8 @@ class Supervisor:
                 now = time.monotonic()
 
                 for name, proc in list(self.camera_processes.items()):
-                    stale_since = self.latest[name].timestamp if name in self.latest else self.camera_started_at[name]
+                    seen_at = self.last_frame_seen_at.get(name, 0.0)
+                    stale_since = seen_at if seen_at > 0 else self.camera_started_at[name]
                     age = now - stale_since if stale_since > 0 else 0.0
                     camera_stale = (
                         proc.is_alive()
@@ -1814,6 +1844,7 @@ class Supervisor:
                         self.recorders[name].disconnect("camera_process_restart")
                         self.track_ledger.finalize_camera(name, "camera_process_restart")
                         self.latest.pop(name, None)
+                        self.last_frame_seen_at[name] = 0.0
                         self.pending_inference.pop(name, None)
                         if proc.is_alive():
                             terminate_process(proc, self.camera_stop.get(name), grace_sec=3.0)
@@ -1841,13 +1872,14 @@ class Supervisor:
                                     ):
                                         self.camera_restart_backoff[name] = self.camera_restart_initial
                                     self.latest[name] = packet
+                                    self.last_frame_seen_at[name] = now
                                     self.recorders[name].consume(packet)
                                     self._dispatch_inference(name, packet, pending_expire)
 
                 self._drain_inference()
 
                 if self.inference_ready and not self.service_ready:
-                    sd_notify("READY=1\nSTATUS=Bipod Live v4.20 running")
+                    sd_notify(f"READY=1\nSTATUS=Bipod Live v{VERSION} running")
                     self.service_ready = True
 
                 now = time.monotonic()
@@ -1896,7 +1928,9 @@ class Supervisor:
                             "alive": self.camera_processes[n].is_alive() if n in self.camera_processes else False,
                             "recording": self.recorders[n].writer is not None,
                             "rec_errors": self.recorders[n].error_count,
-                            "last_frame_age": round(now - self.latest[n].timestamp, 1) if n in self.latest else None,
+                            "last_frame_age": round(now - self.last_frame_seen_at[n], 1)
+                            if self.last_frame_seen_at.get(n, 0.0) > 0
+                            else None,
                             "last_inference_age": round(now - self.recorders[n].inference_at, 1)
                             if self.recorders[n].inference_at
                             else None,
@@ -1939,7 +1973,7 @@ class Supervisor:
                     )
 
                 if now - self.last_heartbeat >= 10.0:
-                    sd_notify("WATCHDOG=1\nSTATUS=Bipod Live v4.20 operational")
+                    sd_notify(f"WATCHDOG=1\nSTATUS=Bipod Live v{VERSION} operational")
                     self.last_heartbeat = now
 
                 self.stop.wait(0.02)
@@ -1958,13 +1992,13 @@ class Supervisor:
                 self.storage.close()
             else:
                 LOG.warning("Storage manager thread did not exit within timeout; skipping final cleanup")
-            for q in list(self.frame_queues.values()) + [
-                self.status_queue,
-                self.inference_input,
-                self.inference_output,
-            ]:
+            for q in (
+                list(self.frame_queues.values())
+                + list(self.inference_inputs.values())
+                + [self.status_queue, self.inference_output]
+            ):
                 close_mp_queue(q)
-            sd_notify("STOPPING=1\nSTATUS=Bipod Live v4.20 stopped")
+            sd_notify(f"STOPPING=1\nSTATUS=Bipod Live v{VERSION} stopped")
 
 
 def run_self_test() -> int:
@@ -1973,7 +2007,6 @@ def run_self_test() -> int:
 
     with tempfile.TemporaryDirectory(prefix="bipod-selftest-") as tmpdir:
         out = Path(tmpdir)
-        # 1. Config validation
         valid_cfg = {
             "cameras": {"cam1": {"source": 0}},
             "detection": {"confidence": 0.4, "tile_size": 640, "tile_overlap": 128},
@@ -1981,12 +2014,27 @@ def run_self_test() -> int:
         }
         validate_config(valid_cfg)
 
-        # 2. Tiling geometry
         blank = np.zeros((1080, 1920, 3), dtype=np.uint8)
         tiles = list(make_tiles(blank, 640, 128))
         assert len(tiles) >= 6, f"Expected >=6 tiles for 1080p, got {len(tiles)}"
 
-        # 3. Partial recovery & preservation
+        # YOLO26 decode shape sanity (does not run NPU)
+        fake_yolo26 = [
+            np.zeros((1, 4, 80, 80), dtype=np.float32),
+            np.zeros((1, 4, 40, 40), dtype=np.float32),
+            np.zeros((1, 4, 20, 20), dtype=np.float32),
+            np.full((1, 80, 80, 80), -20.0, dtype=np.float32),
+            np.full((1, 80, 40, 40), -20.0, dtype=np.float32),
+            np.full((1, 80, 20, 20), -20.0, dtype=np.float32),
+        ]
+        # Inject one strong person anchor on the 20x20 head; classes index 0
+        fake_yolo26[5][0, 0, 10, 10] = 5.0
+        fake_yolo26[2][0, :, 10, 10] = [1.0, 2.0, 1.0, 2.0]
+        xy, sc, cl = decode_rknn_outputs(fake_yolo26, 0.4, 640, 0.45)
+        assert len(xy) >= 1, "YOLO26 decoder failed to emit a detection for a strong anchor"
+        assert int(cl[0]) == 0, f"YOLO26 decoder returned class {cl[0]} instead of 0"
+
+        # Partial recovery & preservation
         good_partial = out / "cam1_20260101_000001_aaaaaaaaaaaa.partial.mp4"
         vw = cv2.VideoWriter(str(good_partial), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
         for _ in range(15):
@@ -2004,7 +2052,6 @@ def run_self_test() -> int:
         assert acct["partial_bytes"] >= len(b"corrupt-partial-evidence")
         sm.close()
 
-        # 4. Recorder isolation
         sm2 = StorageManager({"enabled": True, "max_size_gb": 1, "minimum_free_disk_gb": 0}, out)
         rec = CameraRecorder("cam1", valid_cfg, out, sm2)
         rec.note_inference(1, 1, ("cam1", 1, 1, time.monotonic(), ["person"], 1, [(7, "person")]))
@@ -2012,14 +2059,13 @@ def run_self_test() -> int:
         rec.consume(pkt)
         rec.close()
         sm2.close()
-        
-        # 5. Track ledger → CSV export
+
         csv_path = out / "tracks.csv"
         ledger = TrackLedger(TrackCsvWriter(csv_path), expiry_seconds=5.0)
         t0 = time.monotonic()
         ledger.update("cam1", 1, [(7, "person"), (8, "car")], t0)
         ledger.update("cam1", 1, [(7, "person")], t0 + 1.0)
-        ledger.update("cam1", 1, [], t0 + 10.0)   # expiry sweep
+        ledger.update("cam1", 1, [], t0 + 10.0)
         ledger.flush(reason="selftest")
         rows = csv_path.read_text(encoding="utf-8").splitlines()
         assert rows[0].split(",")[:4] == ["camera", "session", "track_id", "object_class"], rows[0]
@@ -2028,11 +2074,10 @@ def run_self_test() -> int:
         assert person_row.split(",")[6] == "1.0", person_row
         assert any(r.startswith("cam1,1,8,car") for r in rows[1:]), rows
 
-        # 6. StorageManager cleanup & .protect preservation
         sm3 = StorageManager(
             {
                 "enabled": True,
-                "max_size_gb": 0.00001,  # ~10.7 KB quota
+                "max_size_gb": 0.00001,
                 "minimum_free_disk_gb": 0,
                 "cleanup_trigger_percent": 90,
                 "cleanup_target_percent": 50,
@@ -2052,12 +2097,12 @@ def run_self_test() -> int:
         assert prot_ev.exists(), "Protected event must not be deleted"
         sm3.close()
 
-    print("Bipod Live v4.20 built-in self-test PASSED")
+    print(f"Bipod Live v{VERSION} built-in self-test PASSED")
     return 0
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Bipod Live v4.20 supervised event recorder")
+    parser = argparse.ArgumentParser(description=f"Bipod Live v{VERSION} supervised event recorder")
     parser.add_argument("-c", "--config", default="bipod-rknn-live-config.yaml")
     parser.add_argument("--check-config", action="store_true", help="validate config and model path then exit")
     parser.add_argument("--self-test", action="store_true", help="run built-in reliability self-tests then exit")
@@ -2071,7 +2116,7 @@ def main() -> int:
     config_path = resolve_path(args.config)
     cfg = load_config(config_path)
     validate_config(cfg)
-    model_path = resolve_path(cfg.get("detection", {}).get("model", "./yolo11s.rknn"))
+    model_path = resolve_path(cfg.get("detection", {}).get("model", "./yolo26s-rk3568.rknn"))
     output = resolve_path(cfg.get("recording", {}).get("output_dir", "Bipod_Events"))
     output.mkdir(parents=True, exist_ok=True)
 
