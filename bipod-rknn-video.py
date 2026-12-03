@@ -11,8 +11,6 @@ Example:
         -m ./yolo26s-rk3568.rknn --sample-sec 2.0
 
 BETA! May be glitchy!
-
-All your base are belong to us.
 """
 
 import argparse
@@ -32,7 +30,7 @@ from rknnlite.api import RKNNLite
 import numpy as np
 
 # --- CONFIGURATION ---
-MODEL_PATH = "./yolo26s-rk3568.rknn"
+MODEL_PATH = "./yolo26s-rk3568-int8.rknn"
 DEFAULT_SOURCE = "~/Videos"
 DEFAULT_OUTPUT = "~/Video_Events"
 DEFAULT_CONF = 0.25
@@ -76,7 +74,7 @@ def parse_args():
         help="Process 1 frame every X seconds"
     )
     parser.add_argument(
-        "--mode", choices=["resize", "tile", "auto"], default="auto",
+        "--mode", choices=["resize", "tile", "auto"], default="tile",
         help="resize: fast; tile: slow/high accuracy; auto: resize small, tile large"
     )
     parser.add_argument(
@@ -358,6 +356,10 @@ def decode_rknn_outputs(outputs, conf_thresh, imgsz, iou_thresh=0.45):
             np.empty((0,), dtype=np.float32),
             np.empty((0,), dtype=int),
         )
+    # Decoupled INT8 Head: [boxes (1, 4, 8400), class_scores (1, 80, 8400)]
+    if len(outputs) == 2 and outputs[0].ndim == 3 and outputs[1].ndim == 3:
+        outputs = [np.concatenate([outputs[0], outputs[1]], axis=1)]
+
 
     first = outputs[0]
 
@@ -374,7 +376,7 @@ def decode_rknn_outputs(outputs, conf_thresh, imgsz, iou_thresh=0.45):
             _, H, W = box.shape
             stride = imgsz / float(H)
 
-            conf = cls
+            conf = cls # conf = obj * cls
             max_scores = np.max(conf, axis=0)
             cids = np.argmax(conf, axis=0)
 
@@ -481,7 +483,7 @@ def process_video(video_path, args, snapshot_dir, rknn_lite, class_names):
             lost_track_buffer=int(sampled_fps * 10),
             track_activation_threshold=0.25,
             minimum_matching_threshold=0.5,
-            minimum_consecutive_frames=2,
+            minimum_consecutive_frames=1,
         )
         frame_idx = 0
 
