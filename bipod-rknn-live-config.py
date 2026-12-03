@@ -3,7 +3,7 @@
 # (e.g. AMD Ryzen 5 4650U, 8 GB RAM, OpenVINO CPU inference).
 
 cameras:
-  cam_front:
+  cam_10:
     source: "http://192.168.50.10:81/stream"
     # Optional per-camera overrides:
     # confidence: 0.45
@@ -11,7 +11,7 @@ cameras:
     # tile_size: 640
     # classes: ["person", "car", "dog"]
 
-  cam_back:
+  cam_20:
     source: "http://192.168.50.20:81/stream"
 
 capture:
@@ -29,10 +29,11 @@ reconnection:
 
 detection:
   # OpenVINO directory or .pt/.onnx model path
-  model: "yolo11s.rknn"
+  #model: "./yolo11s.rknn"
   # Use "cpu" for AMD/Intel OpenVINO CPU inference, or null for Ultralytics default
+  model: "./yolo26s-rk3568-int8.rknn"
   device: "null"
-  confidence: 0.45
+  confidence: 0.4
   interval: 1
   imgsz: 640
   tile_size: 640
@@ -55,10 +56,10 @@ detection:
 tracking:
   reference_fps: 15
   lost_track_buffer: 30
-  activation_threshold: 0.25
+  activation_threshold: 0.15
   minimum_consecutive_frames: 1
-  minimum_iou_threshold: 0.10
-  high_conf_det_threshold: 0.50
+  minimum_iou_threshold: 0.20
+  high_conf_det_threshold: 0.45
 
 recording:
   output_dir: "Bipod_Events"
