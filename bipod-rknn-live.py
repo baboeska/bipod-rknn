@@ -1070,6 +1070,82 @@ class TrackCsvWriter:
                 LOG.exception("Failed to append %d track rows to %s", len(rows), self.path)
 
 
+class MeshtasticNotifier:
+    def __init__(self, cfg: dict[str, Any]) -> None:
+        mcfg = cfg.get("meshtastic", {}) if isinstance(cfg, dict) else {}
+        self.enabled = bool(mcfg.get("enabled", False))
+        self.port = str(mcfg.get("port") or "").strip() or None
+        self.channel_index = int(mcfg.get("channel_index", 0))
+        self.classes = {str(c).lower() for c in (mcfg.get("classes") or ["person"])}
+        self.cooldown = max(5.0, float(mcfg.get("cooldown_seconds", 60.0)))
+        self.prefix = str(mcfg.get("prefix", "Bipod")).strip() or "Bipod"
+        self._last_sent: dict[str, float] = {}
+        self._q: queue.Queue[str] = queue.Queue(maxsize=16)
+        self._stop = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if not self.enabled or self._thread is not None:
+            return
+        self._thread = threading.Thread(target=self._worker, name="meshtastic-tx", daemon=True)
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def notify(self, camera: str, class_name: str, track_id: int) -> None:
+        if not self.enabled:
+            return
+        if self.classes and class_name.lower() not in self.classes:
+            return
+        now = time.monotonic()
+        if now - self._last_sent.get(camera, 0.0) < self.cooldown:
+            return
+        self._last_sent[camera] = now
+        msg = f"{self.prefix}: {class_name} on {camera} (#{track_id}) @ {time.strftime('%H:%M:%S')}"
+        try:
+            self._q.put_nowait(msg)
+        except queue.Full:
+            pass
+
+    def _worker(self) -> None:
+        try:
+            import meshtastic.serial_interface
+        except ImportError:
+            LOG.warning("meshtastic.enabled is true, but meshtastic package is not installed")
+            return
+        iface = None
+        while not self._stop.is_set():
+            try:
+                msg = self._q.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            for attempt in range(2):
+                try:
+                    if iface is None:
+                        LOG.info("Connecting to Meshtastic radio (port=%s)", self.port or "auto")
+                        iface = meshtastic.serial_interface.SerialInterface(devPath=self.port)
+                    iface.sendText(msg, channelIndex=self.channel_index)
+                    LOG.info("Meshtastic alert sent: %s", msg)
+                    break
+                except Exception as exc:
+                    LOG.warning("Meshtastic send failed (attempt %d): %s", attempt + 1, exc)
+                    try:
+                        if iface is not None:
+                            iface.close()
+                    except Exception:
+                        pass
+                    iface = None
+                    self._stop.wait(2.0)
+        if iface is not None:
+            try:
+                iface.close()
+            except Exception:
+                pass
+
+
 class TrackLedger:
     """Accumulates object tracks from inference results and logs completed ones to CSV."""
 
@@ -1078,15 +1154,17 @@ class TrackLedger:
         writer: TrackCsvWriter | None,
         expiry_seconds: float = 15.0,
         min_duration_seconds: float = 0.0,
+        notifier: MeshtasticNotifier | None = None,
     ) -> None:
         self.writer = writer
+        self.notifier = notifier
         self.expiry_seconds = max(1.0, float(expiry_seconds))
         self.min_duration_seconds = max(0.0, float(min_duration_seconds))
         self.active: dict[tuple[int, str, int], TrackRecord] = {}
         self._lock = threading.RLock()
 
     def update(self, camera: str, session: int, tracks: list[tuple[int, str]], now_mono: float) -> None:
-        if self.writer is None:
+        if self.writer is None and self.notifier is None:
             return
         now_iso = utc_now()
         with self._lock:
@@ -1105,6 +1183,8 @@ class TrackLedger:
                         last_seen_iso=now_iso,
                         detections=1,
                     )
+                    if self.notifier is not None:
+                        self.notifier.notify(camera, class_name, int(track_id))
                 else:
                     rec.object_class = class_name
                     rec.last_seen_mono = now_mono
@@ -1631,11 +1711,13 @@ class Supervisor:
         tracks_cfg = cfg.get("tracks", {})
         csv_path = output / str(tracks_cfg.get("csv", "tracks.csv"))
         self.track_writer = TrackCsvWriter(csv_path) if bool(tracks_cfg.get("enabled", True)) else None
+        self.meshtastic = MeshtasticNotifier(cfg)
         expiry_default = max(10.0, float(self.model_cfg.get("interval", 1.0)) * 10.0)
         self.track_ledger = TrackLedger(
             self.track_writer,
             expiry_seconds=float(tracks_cfg.get("expiry_seconds", expiry_default)),
             min_duration_seconds=float(tracks_cfg.get("min_duration_seconds", 0.0)),
+            notifier=self.meshtastic,
         )
         self.inference_session = 0
         if self.track_writer is not None:
@@ -1896,6 +1978,7 @@ class Supervisor:
             daemon=True,
         )
         storage_thread.start()
+        self.meshtastic.start()
 
         try:
             while not self.stop.is_set():
@@ -2064,6 +2147,7 @@ class Supervisor:
             terminate_process(self.infer_process, grace_sec=5.0)
             for recorder in self.recorders.values():
                 recorder.close()
+            self.meshtastic.stop()
             storage_thread.join(timeout=5.0)
             self.track_ledger.flush(reason="shutdown")
             if not storage_thread.is_alive():
