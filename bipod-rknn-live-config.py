@@ -14,6 +14,17 @@ cameras:
   cam_20:
     source: "http://192.168.50.20:81/stream"
 
+  cam_30:
+    source: "http://192.168.50.30:81/stream"
+
+  cam_40:
+    source: "http://192.168.50.40:81/stream"
+
+  cam_50:
+    source: "http://192.168.50.50:81/stream"
+    #confidence: 0.55
+    #interval: 2
+
 capture:
   open_timeout_ms: 10000
   read_timeout_ms: 10000
@@ -31,10 +42,12 @@ detection:
   # OpenVINO directory or .pt/.onnx model path
   #model: "./yolo11s.rknn"
   # Use "cpu" for AMD/Intel OpenVINO CPU inference, or null for Ultralytics default
-  model: "./yolo26s-rk3568-int8.rknn"
+  #model: "./yolo26n-rk3568-int8.rknn"
+  model: "yolo26n-rk3568-int8.rknn"  
+  #model: "./yolo26s-rk3568-int8.rknn"
   device: "null"
   confidence: 0.4
-  interval: 1
+  interval: 1.2
   imgsz: 640
   tile_size: 640
   tile_overlap: 128
@@ -67,7 +80,7 @@ recording:
   fps: 15
   prebuffer_seconds: 5.0
   # Keep conservative (64-128 MB per camera) on 8 GB RAM systems
-  prebuffer_max_mb: 384
+  prebuffer_max_mb: 128
   post_event_seconds: 10.0
   max_event_seconds: 3600
 
@@ -92,3 +105,11 @@ logging:
   level: "INFO"
   max_bytes: 10000000
   backup_count: 5
+
+meshtastic:
+  enabled: false
+  port: ""
+  channel_index: 0
+  classes: ["person"]
+  cooldown_seconds: 60
+  prefix: "Bipod"
