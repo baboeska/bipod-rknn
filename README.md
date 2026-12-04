@@ -1,3 +1,6 @@
+<img width="832" height="448" alt="bipodlogo" src="https://github.com/user-attachments/assets/038977c6-1981-484d-b5cf-ab12c7491c68" />
+
+
 # Bipod RKNN
 
 Fast AI-powered image sorting, video analysis and live event recording for Rockchip NPU devices.
@@ -28,8 +31,11 @@ bipod-rknn-images.py
 - RKNN NPU acceleration
 - Automatic object classification
 - Folder-based organization
+- <img width="1353" height="441" alt="picturefolders" src="https://github.com/user-attachments/assets/5cb757bd-6787-4b6f-9a8e-4002acbe6b9b" />
 - Tile support for large images
+- <img width="1536" height="1024" alt="tilingvsresize" src="https://github.com/user-attachments/assets/1206905b-26ab-4950-9f41-7fe79f247314" />
 - Handles large photo collections efficiently
+  
 
 **Output Example**
 
@@ -66,8 +72,10 @@ bipod-rknn-video.py
 - RKNN YOLO inference
 - Object tracking using ByteTrack
 - Snapshot generation
+- <img width="700" height="280" alt="snapshots" src="https://github.com/user-attachments/assets/a4233c11-7fe5-4d9d-b6f0-e5d068f3c85a" />
 - Event extraction
 - CSV reporting
+- <img width="1343" height="153" alt="logs" src="https://github.com/user-attachments/assets/dfc781fd-3aea-41f2-a215-a583cc1c9652" />
 - Recursive video scanning
 - Large-scale archive analysis
 
@@ -110,6 +118,7 @@ bipod-rknn-live-config.yaml
 - RKNN NPU acceleration
 - ByteTrack object tracking
 - Event recording
+- <img width="1380" height="550" alt="cameravideos" src="https://github.com/user-attachments/assets/ac2d1ea7-c62d-47d2-96e4-67b821775eb7" />
 - Pre-event buffering
 - SQLite event archive
 - Automatic storage management
@@ -125,6 +134,8 @@ Bipod_Events/
 ├── tracks.csv
 └── bipod.log
 ```
+
+
 
 Suitable for:
 
