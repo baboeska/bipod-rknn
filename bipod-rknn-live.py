@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Bipod Live v4.21 - supervised multi-camera event recorder (YOLO26 support).
+"""Bipod Live v4.22 - supervised multi-camera event recorder (multi-camera fix).
 
 Architecture:
   * One restartable capture process per camera (RTSP/OpenCV reconnection).
@@ -7,12 +7,13 @@ Architecture:
   * Main process owns event recording, pre-event buffers, SQLite archive and cleanup.
   * Bounded IPC queues with active request/generation tracking and recovery.
 
-Supported model formats (auto-detected in decode_rknn_outputs):
-  * YOLOv5 RKNN (9 outputs, 255 channels)
-  * YOLO11 RKNN Model Zoo (9 outputs, 64 DFL channels)
-  * YOLO11 end-to-end (1, N, 6)
-  * YOLO11 raw (84 in shape)
-  * YOLO26S split-head (6 outputs: 3 box + 3 class, no DFL)
+Changes in v4.22:
+  * FIX: inference results are delivered with a blocking put() so one camera's
+    result can never be evicted by another camera's result under load.
+  * FIX: pending_inference is cleared on ANY result for that camera, even if the
+    generation doesn't match (protects against orphaned stale results).
+  * FIX: pending_expire reduced from 30s to 10s so a lost result only blacks out
+    a camera for a few seconds rather than half a minute.
 
 Designed for Linux first (systemd Type=notify supported); Windows/macOS supported
 for interactive testing. Test with one camera before unattended deployment.
@@ -47,7 +48,7 @@ try:
 except ImportError:  # pragma: no cover
     yaml = None  # type: ignore[assignment]
 
-VERSION = "4.21"
+VERSION = "4.22"
 SCRIPT_DIR = Path(__file__).resolve().parent
 LOG = logging.getLogger("bipod")
 
@@ -266,7 +267,7 @@ class HttpMjpegStream:
         self.release()
         req = urllib.request.Request(
             self.url,
-            headers={"User-Agent": "BipodLive/4.21", "Accept": "multipart/x-mixed-replace, image/jpeg, */*"},
+            headers={"User-Agent": "BipodLive/4.22", "Accept": "multipart/x-mixed-replace, image/jpeg, */*"},
         )
         try:
             self._resp = urllib.request.urlopen(req, timeout=self.open_timeout_sec)
@@ -622,8 +623,8 @@ def _decode_yolo26_split(
     all_boxes, all_scores, all_cids = [], [], []
 
     for i in range(3):
-        box = np.squeeze(outputs[i], axis=0)        # (4, H, W)
-        cls = np.squeeze(outputs[i + 3], axis=0)    # (C, H, W)
+        box = np.squeeze(outputs[i], axis=0)
+        cls = np.squeeze(outputs[i + 3], axis=0)
         _, H, W = box.shape
         stride = imgsz / float(H)
 
@@ -686,6 +687,9 @@ def decode_rknn_outputs(
         np.empty((0,), dtype=np.float32),
         np.empty((0,), dtype=int),
     )
+  # Decoupled INT8 Head: [boxes (1, 4, 8400), class_scores (1, 80, 8400)]
+  if len(outputs) == 2 and outputs[0].ndim == 3 and outputs[1].ndim == 3:
+    outputs = [np.concatenate([outputs[0], outputs[1]], axis=1)]
 
   first = outputs[0]
 
@@ -738,7 +742,6 @@ def decode_rknn_outputs(
     )
 
   # Case A2: YOLO26 split-head format
-  #   6 outputs, box heads have 4 channels, class heads have len(RKNN_CLASSES).
   if (
       len(outputs) == 6
       and first.ndim == 4
@@ -780,6 +783,87 @@ def decode_rknn_outputs(
 
   raise ValueError(f"Unrecognized RKNN model output shapes: {[x.shape for x in outputs]}")
 
+class StationaryFilter:
+    """Suppresses recurring new track IDs for stationary vehicles in the same spot."""
+
+    VEHICLE_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle"}
+
+    def __init__(self, iou_thresh=0.75, min_move_ratio=0.06, anchor_ttl_sec=120.0):
+        self.iou_thresh = iou_thresh
+        self.min_move_ratio = min_move_ratio
+        self.anchor_ttl_sec = anchor_ttl_sec
+        # cam_name -> list of dicts: {"cls": str, "xyxy": np.ndarray, "last_seen": float}
+        self.anchors = {}
+        # (cam_name, track_id) -> {"start_xyxy": np.ndarray, "confirmed_moving": bool}
+        self.track_history = {}
+
+    @staticmethod
+    def _iou(box_a, box_b):
+        x1 = max(box_a[0], box_b[0])
+        y1 = max(box_a[1], box_b[1])
+        x2 = min(box_a[2], box_b[2])
+        y2 = min(box_a[3], box_b[3])
+        inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
+        if inter <= 0:
+            return 0.0
+        area_a = max(0.0, box_a[2] - box_a[0]) * max(0.0, box_a[3] - box_a[1])
+        area_b = max(0.0, box_b[2] - box_b[0]) * max(0.0, box_b[3] - box_b[1])
+        return inter / max(1e-6, area_a + area_b - inter)
+
+    def should_trigger(self, cam_name, track_id, class_name, xyxy, frame_width, now_ts):
+        """
+        Returns True if this detection represents genuine new activity
+        that should trigger/extend recording; False if it's a parked vehicle.
+        """
+        if class_name not in self.VEHICLE_CLASSES:
+            return True
+
+        cam_anchors = self.anchors.setdefault(cam_name, [])
+        # Expire anchors only if the parked vehicle actually drove away
+        cam_anchors[:] = [
+            a for a in cam_anchors if (now_ts - a["last_seen"]) < self.anchor_ttl_sec
+        ]
+
+        # 1. Check if this box sits on top of a known parked vehicle spot
+        for anchor in cam_anchors:
+            if anchor["cls"] == class_name and self._iou(xyxy, anchor["xyxy"]) >= self.iou_thresh:
+                anchor["last_seen"] = now_ts
+                return False
+
+        # 2. Track how far this track_id has moved since first appearance
+        key = (cam_name, int(track_id))
+        state = self.track_history.get(key)
+        if state is None:
+            self.track_history[key] = {
+                "start_xyxy": xyxy.copy(),
+                "confirmed_moving": False,
+                "first_seen": now_ts,
+            }
+            return False  # Wait until it actually moves before triggering
+
+        if state["confirmed_moving"]:
+            return True
+
+        start_cx = 0.5 * (state["start_xyxy"][0] + state["start_xyxy"][2])
+        curr_cx  = 0.5 * (xyxy[0] + xyxy[2])
+        start_cy = 0.5 * (state["start_xyxy"][1] + state["start_xyxy"][3])
+        curr_cy  = 0.5 * (xyxy[1] + xyxy[3])
+
+        dist = ((curr_cx - start_cx) ** 2 + (curr_cy - start_cy) ** 2) ** 0.5
+        if dist >= (frame_width * self.min_move_ratio):
+            state["confirmed_moving"] = True
+            return True
+
+        # If it has sat still for > 8 seconds, lock it in as a parked anchor
+        if (now_ts - state["first_seen"]) > 8.0 and self._iou(xyxy, state["start_xyxy"]) >= self.iou_thresh:
+            cam_anchors.append({
+                "cls": class_name,
+                "xyxy": xyxy.copy(),
+                "last_seen": now_ts,
+            })
+
+        return False
+
 
 def inference_process(
     model_path: str,
@@ -811,10 +895,16 @@ def inference_process(
 
         put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
         trackers: dict[str, Any] = {}
+        stationary_filter = StationaryFilter(
+    	    iou_thresh=0.75,
+    	    min_move_ratio=0.06,
+    	    anchor_ttl_sec=120.0,
+	)
         generations: dict[str, int] = {}
         last_heartbeat = time.monotonic()
         rr_names = list(input_queues.keys())
         rr_index = 0
+        logged_output_info = False
 
         while not stop_event.is_set():
             packet = None
@@ -854,10 +944,10 @@ def inference_process(
             if generations.get(name) != generation:
                 generations[name] = generation
                 trackers[name] = sv.ByteTrack(
-                    track_activation_threshold=float(track_cfg.get("activation_threshold", 0.25)),
-                    lost_track_buffer=int(track_cfg.get("lost_track_buffer", 30)),
-                    minimum_matching_threshold=float(track_cfg.get("minimum_iou_threshold", 0.1)),
-                    frame_rate=int(track_cfg.get("reference_fps", 30)),
+                    track_activation_threshold=float(track_cfg.get("activation_threshold", 0.3)),
+                    lost_track_buffer=int(track_cfg.get("lost_track_buffer", 60)),
+                    minimum_matching_threshold=float(track_cfg.get("minimum_iou_threshold", 0.8)),
+                    frame_rate=int(track_cfg.get("reference_fps", 10)),
                     minimum_consecutive_frames=int(track_cfg.get("minimum_consecutive_frames", 1)),
                 )
 
@@ -867,7 +957,29 @@ def inference_process(
                 tile_lb, ratio, pad_left, pad_top = letterbox_with_info(tile_rgb, new_shape=(imgsz, imgsz))
                 img_input = np.expand_dims(tile_lb, axis=0).astype(np.uint8)
 
-                raw_outputs = rknn_lite.inference(inputs=[img_input], data_format="nhwc")
+                raw_outputs = rknn_lite.inference(
+                    inputs=[img_input],
+                    data_format="nhwc"
+                )
+
+                # Diagnostic: inspect the raw YOLO26/RKNN output tensors
+                if not logged_output_info:
+                    LOG.info("=== RKNN RAW OUTPUT DIAGNOSTICS ===")
+
+                    for i, out in enumerate(raw_outputs):
+                        arr = np.asarray(out)
+                        LOG.info(
+                            "RKNN output %d: shape=%s dtype=%s min=%.5f max=%.5f",
+                            i,
+                            arr.shape,
+                            arr.dtype,
+                            float(arr.min()),
+                            float(arr.max())
+                        )
+
+                    LOG.info("=== END RKNN DIAGNOSTICS ===")
+                    logged_output_info = True
+
                 xy, conf_raw, cls_raw = decode_rknn_outputs(
                     raw_outputs,
                     conf_thresh=conf_thresh,
@@ -914,15 +1026,79 @@ def inference_process(
                 det = det[np.isin(det.class_id, list(allowed_ids))]
 
             tracked = trackers[name].update_with_detections(det)
+
+
+            if (
+                len(tracked) > 0
+                and tracked.tracker_id is not None
+                and tracked.class_id is not None
+            ):
+                now_ts = time.monotonic()
+                frame_w = frame.shape[1]
+                keep_mask = []
+
+                for xyxy, cls_id, track_id in zip(
+                    tracked.xyxy,
+                    tracked.class_id,
+                    tracked.tracker_id,
+                ):
+                    if track_id is None:
+                        keep_mask.append(False)
+                        continue
+
+                    cls_name = RKNN_NAMES.get(int(cls_id), str(cls_id))
+                    keep_mask.append(
+                        stationary_filter.should_trigger(
+                            cam_name=name,
+                            track_id=track_id,
+                            class_name=cls_name,
+                            xyxy=xyxy,
+                            frame_width=frame_w,
+                            now_ts=now_ts,
+                        )
+                    )
+
+                tracked = tracked[np.array(keep_mask, dtype=bool)]
+
             found = sorted({RKNN_NAMES.get(int(c), str(c)) for c in tracked.class_id}) if len(tracked) else []
             tracks_out: list[tuple[int, str]] = []
             if len(tracked):
+                tracker_ids = getattr(tracked, "tracker_id", None)
+                confidences = getattr(tracked, "confidence", None)
+
+                descriptions = []
+
+                for idx in range(len(tracked)):
+                    track_id = (
+                        int(tracker_ids[idx])
+                        if tracker_ids is not None
+                        else -1
+                    )
+
+                    class_id = int(tracked.class_id[idx])
+                    class_name = RKNN_NAMES.get(
+                        class_id, f"class_{class_id}"
+                    )
+
+                    confidence = (
+                        float(confidences[idx])
+                        if confidences is not None
+                        else 0.0
+                    )
+                    x1, y1, x2, y2 = tracked.xyxy[idx]
+
+                    descriptions.append(
+                        f"{class_name.upper()} "
+                        f"id={track_id} "
+                        f"conf={confidence:.3f} "
+                        f"box=({x1:.0f},{y1:.0f},{x2:.0f},{y2:.0f})"
+                    )
+
                 LOG.info(
-                    "cam=%s seq=%s tracker_id=%s conf=%s",
+                    "cam=%s seq=%s tracking: %s",
                     name,
                     sequence,
-                    getattr(tracked, "tracker_id", None),
-                    getattr(tracked, "confidence", None),
+                    " | ".join(descriptions),
                 )
                 tracker_ids = getattr(tracked, "tracker_id", None)
                 for idx in range(len(tracked)):
@@ -934,7 +1110,20 @@ def inference_process(
 
             done_at = time.monotonic()
             last_heartbeat = done_at
-            put_latest(output_queue, (name, generation, sequence, done_at, found, len(tracked), tracks_out))
+
+            # FIX (multi-camera): deliver the result with a blocking put so it
+            # cannot evict another camera's pending result. The supervisor drains
+            # this queue every ~20ms, so a 5s timeout is very generous. If the
+            # supervisor is truly dead, drop the result and let the pending
+            # timeout handle recovery on the supervisor side.
+            result = (name, generation, sequence, done_at, found, len(tracked), tracks_out)
+            try:
+                output_queue.put(result, timeout=5.0)
+            except (queue.Full, ValueError, OSError):
+                LOG.warning(
+                    "Could not deliver inference result for camera %s seq=%s; dropping",
+                    name, sequence,
+                )
     except BaseException:
         LOG.exception("RKNN inference process failed")
         raise
@@ -1752,9 +1941,12 @@ class Supervisor:
             name, generation, sequence, result_time, classes, count, tracks = result
             self.last_infer_heartbeat = result_time
             self.last_infer_result = result_time
-            pending = self.pending_inference.get(name)
-            if pending is not None and pending[0] == generation:
-                self.pending_inference.pop(name, None)
+
+            # FIX (multi-camera): clear the pending latch for this camera on ANY
+            # result, even if the generation doesn't match. A stale result from
+            # before a camera restart must not black out the camera for the
+            # entire pending_expire window.
+            self.pending_inference.pop(name, None)
 
             packet = self.latest.get(name)
             if packet is None or packet.generation != generation:
@@ -1807,7 +1999,9 @@ class Supervisor:
         inference_timeout = max(15.0, float(health_cfg.get("inference_timeout_seconds", 90.0)))
         camera_frame_timeout = max(10.0, float(health_cfg.get("camera_frame_timeout_seconds", 45.0)))
         stable_reset = max(5.0, float(self.cfg.get("reconnection", {}).get("stable_connection_reset", 60.0)))
-        pending_expire = max(5.0, min(inference_timeout * 0.5, 30.0))
+        # FIX (multi-camera): shorten the pending latch timeout from 30s to 10s.
+        # If a result is somehow lost, the camera recovers in 10s rather than 30s.
+        pending_expire = max(5.0, min(inference_timeout * 0.5, 10.0))
         last_health = 0.0
 
         storage_thread = threading.Thread(
@@ -2027,14 +2221,12 @@ def run_self_test() -> int:
             np.full((1, 80, 40, 40), -20.0, dtype=np.float32),
             np.full((1, 80, 20, 20), -20.0, dtype=np.float32),
         ]
-        # Inject one strong person anchor on the 20x20 head; classes index 0
         fake_yolo26[5][0, 0, 10, 10] = 5.0
         fake_yolo26[2][0, :, 10, 10] = [1.0, 2.0, 1.0, 2.0]
         xy, sc, cl = decode_rknn_outputs(fake_yolo26, 0.4, 640, 0.45)
         assert len(xy) >= 1, "YOLO26 decoder failed to emit a detection for a strong anchor"
         assert int(cl[0]) == 0, f"YOLO26 decoder returned class {cl[0]} instead of 0"
 
-        # Partial recovery & preservation
         good_partial = out / "cam1_20260101_000001_aaaaaaaaaaaa.partial.mp4"
         vw = cv2.VideoWriter(str(good_partial), cv2.VideoWriter_fourcc(*"mp4v"), 10.0, (64, 64))
         for _ in range(15):
