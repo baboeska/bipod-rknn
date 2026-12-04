@@ -214,7 +214,7 @@ def force_kill_tree(proc: mp.Process | None) -> None:
             LOG.debug("taskkill failed for pid %s", pid, exc_info=True)
     else:
         try:
-            os.killpg(os.getpgid(pid), signal.SIGKILL)
+            os.kill(pid, signal.SIGKILL)
         except (ProcessLookupError, PermissionError):
             try:
                 proc.kill()
@@ -1799,6 +1799,8 @@ class Supervisor:
                     self.track_ledger.finalize_camera(name, status)
                     LOG.warning("Camera %s status=%s detail=%s", name, status, detail)
                 else:
+                    if status in ("connecting", "connected"):
+                        self.camera_started_at[name] = time.monotonic()
                     LOG.info("Camera %s status=%s %s", name, status, detail)
 
     def _drain_inference(self) -> None:
