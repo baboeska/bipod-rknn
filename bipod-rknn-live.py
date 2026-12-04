@@ -783,87 +783,6 @@ def decode_rknn_outputs(
 
   raise ValueError(f"Unrecognized RKNN model output shapes: {[x.shape for x in outputs]}")
 
-class StationaryFilter:
-    """Suppresses recurring new track IDs for stationary vehicles in the same spot."""
-
-    VEHICLE_CLASSES = {"car", "truck", "bus", "motorcycle", "bicycle"}
-
-    def __init__(self, iou_thresh=0.75, min_move_ratio=0.06, anchor_ttl_sec=120.0):
-        self.iou_thresh = iou_thresh
-        self.min_move_ratio = min_move_ratio
-        self.anchor_ttl_sec = anchor_ttl_sec
-        # cam_name -> list of dicts: {"cls": str, "xyxy": np.ndarray, "last_seen": float}
-        self.anchors = {}
-        # (cam_name, track_id) -> {"start_xyxy": np.ndarray, "confirmed_moving": bool}
-        self.track_history = {}
-
-    @staticmethod
-    def _iou(box_a, box_b):
-        x1 = max(box_a[0], box_b[0])
-        y1 = max(box_a[1], box_b[1])
-        x2 = min(box_a[2], box_b[2])
-        y2 = min(box_a[3], box_b[3])
-        inter = max(0.0, x2 - x1) * max(0.0, y2 - y1)
-        if inter <= 0:
-            return 0.0
-        area_a = max(0.0, box_a[2] - box_a[0]) * max(0.0, box_a[3] - box_a[1])
-        area_b = max(0.0, box_b[2] - box_b[0]) * max(0.0, box_b[3] - box_b[1])
-        return inter / max(1e-6, area_a + area_b - inter)
-
-    def should_trigger(self, cam_name, track_id, class_name, xyxy, frame_width, now_ts):
-        """
-        Returns True if this detection represents genuine new activity
-        that should trigger/extend recording; False if it's a parked vehicle.
-        """
-        if class_name not in self.VEHICLE_CLASSES:
-            return True
-
-        cam_anchors = self.anchors.setdefault(cam_name, [])
-        # Expire anchors only if the parked vehicle actually drove away
-        cam_anchors[:] = [
-            a for a in cam_anchors if (now_ts - a["last_seen"]) < self.anchor_ttl_sec
-        ]
-
-        # 1. Check if this box sits on top of a known parked vehicle spot
-        for anchor in cam_anchors:
-            if anchor["cls"] == class_name and self._iou(xyxy, anchor["xyxy"]) >= self.iou_thresh:
-                anchor["last_seen"] = now_ts
-                return False
-
-        # 2. Track how far this track_id has moved since first appearance
-        key = (cam_name, int(track_id))
-        state = self.track_history.get(key)
-        if state is None:
-            self.track_history[key] = {
-                "start_xyxy": xyxy.copy(),
-                "confirmed_moving": False,
-                "first_seen": now_ts,
-            }
-            return False  # Wait until it actually moves before triggering
-
-        if state["confirmed_moving"]:
-            return True
-
-        start_cx = 0.5 * (state["start_xyxy"][0] + state["start_xyxy"][2])
-        curr_cx  = 0.5 * (xyxy[0] + xyxy[2])
-        start_cy = 0.5 * (state["start_xyxy"][1] + state["start_xyxy"][3])
-        curr_cy  = 0.5 * (xyxy[1] + xyxy[3])
-
-        dist = ((curr_cx - start_cx) ** 2 + (curr_cy - start_cy) ** 2) ** 0.5
-        if dist >= (frame_width * self.min_move_ratio):
-            state["confirmed_moving"] = True
-            return True
-
-        # If it has sat still for > 8 seconds, lock it in as a parked anchor
-        if (now_ts - state["first_seen"]) > 8.0 and self._iou(xyxy, state["start_xyxy"]) >= self.iou_thresh:
-            cam_anchors.append({
-                "cls": class_name,
-                "xyxy": xyxy.copy(),
-                "last_seen": now_ts,
-            })
-
-        return False
-
 
 def inference_process(
     model_path: str,
@@ -895,11 +814,6 @@ def inference_process(
 
         put_latest(output_queue, (READY_SENTINEL, time.monotonic()))
         trackers: dict[str, Any] = {}
-        stationary_filter = StationaryFilter(
-    	    iou_thresh=0.75,
-    	    min_move_ratio=0.06,
-    	    anchor_ttl_sec=120.0,
-	)
         generations: dict[str, int] = {}
         last_heartbeat = time.monotonic()
         rr_names = list(input_queues.keys())
@@ -1026,40 +940,6 @@ def inference_process(
                 det = det[np.isin(det.class_id, list(allowed_ids))]
 
             tracked = trackers[name].update_with_detections(det)
-
-
-            if (
-                len(tracked) > 0
-                and tracked.tracker_id is not None
-                and tracked.class_id is not None
-            ):
-                now_ts = time.monotonic()
-                frame_w = frame.shape[1]
-                keep_mask = []
-
-                for xyxy, cls_id, track_id in zip(
-                    tracked.xyxy,
-                    tracked.class_id,
-                    tracked.tracker_id,
-                ):
-                    if track_id is None:
-                        keep_mask.append(False)
-                        continue
-
-                    cls_name = RKNN_NAMES.get(int(cls_id), str(cls_id))
-                    keep_mask.append(
-                        stationary_filter.should_trigger(
-                            cam_name=name,
-                            track_id=track_id,
-                            class_name=cls_name,
-                            xyxy=xyxy,
-                            frame_width=frame_w,
-                            now_ts=now_ts,
-                        )
-                    )
-
-                tracked = tracked[np.array(keep_mask, dtype=bool)]
-
             found = sorted({RKNN_NAMES.get(int(c), str(c)) for c in tracked.class_id}) if len(tracked) else []
             tracks_out: list[tuple[int, str]] = []
             if len(tracked):
@@ -1085,6 +965,7 @@ def inference_process(
                         if confidences is not None
                         else 0.0
                     )
+
                     x1, y1, x2, y2 = tracked.xyxy[idx]
 
                     descriptions.append(
@@ -1734,7 +1615,7 @@ class Supervisor:
         self.ctx = mp.get_context("spawn")
         self.stop = self.ctx.Event()
         self.thread_stop = threading.Event()
-        self.status_queue = self.ctx.Queue(maxsize=64)
+        self.status_queues: dict[str, Any] = {}
         self.inference_inputs: dict[str, Any] = {}
         self.inference_output: Any = None
         self.model_path = str(model_path)
@@ -1801,8 +1682,10 @@ class Supervisor:
         if old:
             terminate_process(old, old_ev, grace_sec=2.0)
         close_mp_queue(self.frame_queues.get(name))
+        close_mp_queue(self.status_queues.get(name))
 
         q = self.ctx.Queue(maxsize=2)
+        sq = self.ctx.Queue(maxsize=16)
         ev = self.ctx.Event()
         self.camera_generation[name] += 1
         base_gen = self.camera_generation[name] * 1_000_000
@@ -1810,13 +1693,14 @@ class Supervisor:
 
         p = self.ctx.Process(
             target=camera_process,
-            args=(name, self.cfg["cameras"][name]["source"], self.cfg, base_gen, ev, q, self.status_queue),
+            args=(name, self.cfg["cameras"][name]["source"], self.cfg, base_gen, ev, q, sq),
             name=f"bipod-camera-{name}",
             daemon=True,
         )
         p.start()
         now = time.monotonic()
         self.frame_queues[name] = q
+        self.status_queues[name] = sq
         self.camera_stop[name] = ev
         self.camera_processes[name] = p
         self.camera_status[name] = "connecting"
@@ -1884,39 +1768,38 @@ class Supervisor:
         self.infer_restart_backoff = min(60.0, self.infer_restart_backoff * 2.0)
 
     def _drain_status(self) -> None:
-        while True:
-            try:
-                item = self.status_queue.get_nowait()
-            except queue.Empty:
-                break
-            if len(item) == 4:
-                name, msg_gen, status, detail = item
-            else:
-                name, status, detail = item
-                msg_gen = self.camera_active_gen.get(name, 0)
-
-            if name not in self.recorders:
-                continue
-            if msg_gen < self.camera_active_gen.get(name, 0):
-                LOG.debug("Ignoring stale status from %s gen=%s (active=%s): %s", name, msg_gen, self.camera_active_gen[name], status)
-                continue
-
-            previous_gen = self.camera_active_gen.get(name, 0)
-            self.camera_active_gen[name] = max(previous_gen, msg_gen)
-            if previous_gen and msg_gen > previous_gen:
-                self.track_ledger.finalize_camera(name, f"generation_change {previous_gen}->{msg_gen}")
-            self.camera_status[name] = status
-            if status in ("disconnected", "worker_error", "disabled"):
-                self.latest.pop(name, None)
-                self.last_frame_seen_at[name] = 0.0
-                self.last_infer_sequence[name] = 0
-                self.next_infer[name] = 0.0
-                self.pending_inference.pop(name, None)
-                self.recorders[name].disconnect(status)
-                self.track_ledger.finalize_camera(name, status)
-                LOG.warning("Camera %s status=%s detail=%s", name, status, detail)
-            else:
-                LOG.info("Camera %s status=%s %s", name, status, detail)
+        for cam_name, sq in list(self.status_queues.items()):
+            while True:
+                try:
+                    item = sq.get_nowait()
+                except (queue.Empty, EOFError, OSError, ValueError):
+                    break
+                if len(item) == 4:
+                    name, msg_gen, status, detail = item
+                else:
+                    name, status, detail = item
+                    msg_gen = self.camera_active_gen.get(cam_name, 0)
+                if name not in self.recorders:
+                    continue
+                if msg_gen < self.camera_active_gen.get(name, 0):
+                    LOG.debug("Ignoring stale status from %s gen=%s (active=%s): %s", name, msg_gen, self.camera_active_gen[name], status)
+                    continue
+                previous_gen = self.camera_active_gen.get(name, 0)
+                self.camera_active_gen[name] = max(previous_gen, msg_gen)
+                if previous_gen and msg_gen > previous_gen:
+                    self.track_ledger.finalize_camera(name, f"generation_change {previous_gen}->{msg_gen}")
+                self.camera_status[name] = status
+                if status in ("disconnected", "worker_error", "disabled"):
+                    self.latest.pop(name, None)
+                    self.last_frame_seen_at[name] = 0.0
+                    self.last_infer_sequence[name] = 0
+                    self.next_infer[name] = 0.0
+                    self.pending_inference.pop(name, None)
+                    self.recorders[name].disconnect(status)
+                    self.track_ledger.finalize_camera(name, status)
+                    LOG.warning("Camera %s status=%s detail=%s", name, status, detail)
+                else:
+                    LOG.info("Camera %s status=%s %s", name, status, detail)
 
     def _drain_inference(self) -> None:
         if self.inference_output is None:
@@ -2188,8 +2071,9 @@ class Supervisor:
                 LOG.warning("Storage manager thread did not exit within timeout; skipping final cleanup")
             for q in (
                 list(self.frame_queues.values())
+                + list(self.status_queues.values())
                 + list(self.inference_inputs.values())
-                + [self.status_queue, self.inference_output]
+                + [self.inference_output]
             ):
                 close_mp_queue(q)
             sd_notify(f"STOPPING=1\nSTATUS=Bipod Live v{VERSION} stopped")
